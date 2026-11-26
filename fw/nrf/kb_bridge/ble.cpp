@@ -250,7 +250,12 @@ void ble_begin(uint8_t host) {
   // 7.5 ms event, 4 queued notifications: the defaults (3.75 ms, 1) carry ~35 reports/s, too few for a trackpad
   Bluefruit.configPrphConn(ATT_MTU, 6, 4, BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
 #if BLE_KBD_ENABLE
-  ble_ok = Bluefruit.begin(1, 1);                    // + one central link: the BLE keyboard
+  // + the central links to the BLE keyboards / mice; their ATT MTU carries a 64-byte report
+  // Shortest connection events (2.5 ms): a report is one short packet, and the radio time is shared
+  // by three links.
+  Bluefruit.configCentralConn(BLE_KBD_ATT_MTU, BLE_GAP_EVENT_LENGTH_MIN, BLE_GATTS_HVN_TX_QUEUE_SIZE_DEFAULT,
+                              BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
+  ble_ok = Bluefruit.begin(1, BLE_KBD_COUNT);
 #else
   ble_ok = Bluefruit.begin(1, 0);
 #endif
@@ -404,53 +409,162 @@ bool ble_take_vial_output(uint8_t buf[32]) {
   return got;
 }
 
-// ---- BLE keyboard / mouse as the input (see config.h) ----------------------------------------
-// HID over GATT, report protocol: the device's report map is read and handed to the bridge, which
+// ---- BLE keyboards / mice as the input (see config.h) ---------------------------------------
+// HID over GATT, report protocol: a device's report map is read and handed to the bridge, which
 // parses it with the same parser as a USB report descriptor; every input report notification
 // then goes the same way as a USB report (keys, media keys, mouse).
 #if BLE_KBD_ENABLE
-#define KBD_FILE "/kbb_kbd"                     // the registered device: address type + address
-#define KBD_MAX_REPORTS 10
+#define KBD_FILE_OLD "/kbb_kbd"                 // 0.6.0 prototypes: one device, address type + address
+#define KBD_FILE     "/kbb_kbds"                // newest slot, then per slot: registered, address type, address
+#define KBD_MAX_REPORTS 8                       // Report characteristics per device (RAM: each costs ~100 bytes)
 #define KBD_MAP_MAX     600
 
-static BLEClientService kbd_svc(UUID16_SVC_HUMAN_INTERFACE_DEVICE);
-static BLEClientCharacteristic kbd_proto(UUID16_CHR_PROTOCOL_MODE), kbd_map(UUID16_CHR_REPORT_MAP);
-static BLEClientCharacteristic kbd_rep[KBD_MAX_REPORTS];
-static BLEClientCharacteristic kbd_tmp;         // reads a descriptor by handle
-static uint8_t kbd_rep_id[KBD_MAX_REPORTS], kbd_rep_type[KBD_MAX_REPORTS];   // Report Reference
-static uint16_t kbd_rep_cccd[KBD_MAX_REPORTS];  // handle of its Client Characteristic Configuration (0 = none)
-static uint8_t kbd_map_buf[KBD_MAP_MAX];
-static volatile uint16_t kbd_map_len;
-static volatile bool kbd_map_new;               // a freshly read map waits for the loop
+struct Kbd {
+  BLEClientService svc;
+  BLEClientCharacteristic map;
+  BLEClientCharacteristic rep[KBD_MAX_REPORTS];
+  BLEClientCharacteristic tmp;                  // reads a descriptor by handle
+  uint8_t rep_id[KBD_MAX_REPORTS], rep_type[KBD_MAX_REPORTS];   // Report Reference
+  uint16_t rep_cccd[KBD_MAX_REPORTS];           // handle of its Client Characteristic Configuration (0 = none)
+  volatile uint16_t map_len;
+  volatile bool map_new;                        // a freshly read map waits for the loop
+  volatile uint16_t conn;
+  volatile bool ready;                          // notifications enabled, reports flow
+  volatile uint32_t conn_ms, retry_ms;
+  ble_gap_addr_t addr;
+  volatile bool saved;
+  // Connection parameters. A keyboard asks for a slave latency soon after it connects (it then
+  // listens only now and then), and with that every request of ours is answered late: later than
+  // the library waits (0.1 s), so reads fail and writes pile up. While the bridge sets a keyboard
+  // up it therefore keeps the latency at 0 and gives the keyboard what it asked for afterwards.
+  ble_gap_conn_params_t want;
+  volatile bool want_valid, settled;
+
+  Kbd() : svc(UUID16_SVC_HUMAN_INTERFACE_DEVICE), map(UUID16_CHR_REPORT_MAP), conn(BLE_CONN_HANDLE_INVALID) {}
+};
+static Kbd kbds[BLE_KBD_COUNT];
+static uint8_t kbd_newest;                      // the slot registered last (the other one is replaced first)
 
 struct KbdReport {                              // one input report notification
-  uint8_t id, len;
+  uint8_t slot, id, len;
   uint8_t data[BLE_KBD_REPORT_MAX];
 };
 static QueueHandle_t kbd_queue, kbd_evt_queue;
-static volatile uint16_t kbd_conn = BLE_CONN_HANDLE_INVALID;
-static volatile bool kbd_ready;                 // notifications enabled, reports flow
 static volatile bool kbd_hold;                  // no scanning (host switch in progress)
-static volatile bool kbd_own_addr;              // our address is the chip's for the keyboard link (see kbd_addr_take)
-static volatile uint32_t kbd_conn_ms, kbd_connecting_ms, kbd_retry_ms;
-static ble_gap_addr_t kbd_addr;
-static volatile bool kbd_saved;
+static volatile bool kbd_own_addr;              // our address is the chip's for a keyboard link (see kbd_addr_take)
+static volatile uint32_t kbd_connecting_ms;     // a connection attempt is under way (0 = none)
+static volatile uint8_t kbd_connecting_slot;    // ... for this slot
+static volatile uint32_t kbd_new_retry_ms;      // a device that is not registered just failed: leave new ones alone until then
 static uint32_t kbd_boot_ms;
-static volatile uint32_t kbd_lost_ms;           // when the keyboard link went down (fast scanning restarts)
+static volatile uint32_t kbd_lost_ms;           // when a keyboard link went down (fast scanning restarts)
 static bool kbd_scan_slow;
-// Connection parameters. A keyboard asks for a slave latency soon after it connects (it then
-// listens only now and then), and with that every request of ours is answered late: later than
-// the library waits (0.1 s), so reads fail and writes pile up. While the bridge sets the keyboard
-// up it therefore keeps the latency at 0 and gives the keyboard what it asked for afterwards.
-static ble_gap_conn_params_t kbd_want;          // what the keyboard asked for
-static volatile bool kbd_want_valid, kbd_settled;
+// One buffer for the report map of whichever device is being set up (RAM is short: two links,
+// 64-byte reports): the loop parses it right away (ble_take_kbd_map()), then it is free again.
+static uint8_t kbd_map_buf[KBD_MAP_MAX];
 
-static void kbd_event(uint8_t e) {
+static uint8_t kbd_index(const Kbd &k) { return (uint8_t)(&k - kbds); }
+
+static Kbd *kbd_by_conn(uint16_t conn) {
+  if (conn == BLE_CONN_HANDLE_INVALID) return nullptr;
+  for (auto &k : kbds)
+    if (k.conn == conn) return &k;
+  return nullptr;
+}
+
+static bool same_addr(const ble_gap_addr_t &a, const ble_gap_addr_t &b) {
+  return a.addr_type == b.addr_type && memcmp(a.addr, b.addr, 6) == 0;
+}
+
+static void kbd_event(const Kbd &k, uint8_t code) {
+  uint8_t e = (uint8_t)((kbd_index(k) << 4) | code);
   if (kbd_evt_queue) xQueueSend(kbd_evt_queue, &e, 0);
   loop_wake();
 }
 
 static bool kbd_pair_window() { return millis() - kbd_boot_ms < BLE_KBD_PAIR_WINDOW_MS; }
+static bool kbd_any_saved() {
+  for (auto &k : kbds)
+    if (k.saved) return true;
+  return false;
+}
+// A link is up but not usable yet: one at a time (the address, the discovery state are shared).
+static bool kbd_setting_up() {
+  for (auto &k : kbds)
+    if ((k.conn != BLE_CONN_HANDLE_INVALID && !k.ready) || k.map_new) return true;
+  return false;
+}
+
+static void kbd_save() {
+  uint8_t d[1 + 8 * BLE_KBD_COUNT] = {kbd_newest};
+  for (int i = 0; i < BLE_KBD_COUNT; i++) {
+    d[1 + 8 * i] = kbds[i].saved;
+    d[2 + 8 * i] = kbds[i].addr.addr_type;
+    memcpy(d + 3 + 8 * i, kbds[i].addr.addr, 6);
+  }
+  File f(InternalFS);
+  InternalFS.remove(KBD_FILE);
+  if (f.open(KBD_FILE, FILE_O_WRITE)) {
+    f.write(d, sizeof(d));
+    f.close();
+  }
+}
+
+static void kbd_load() {
+  File f(InternalFS);
+  uint8_t d[1 + 8 * BLE_KBD_COUNT];
+  if (f.open(KBD_FILE, FILE_O_READ)) {
+    if (f.read(d, sizeof(d)) == (int)sizeof(d)) {
+      kbd_newest = d[0] < BLE_KBD_COUNT ? d[0] : 0;
+      for (int i = 0; i < BLE_KBD_COUNT; i++) {
+        kbds[i].saved = d[1 + 8 * i] == 1;
+        kbds[i].addr.addr_type = d[2 + 8 * i];
+        memcpy(kbds[i].addr.addr, d + 3 + 8 * i, 6);
+      }
+    }
+    f.close();
+    return;
+  }
+  uint8_t o[7];                                 // a device registered by an earlier build
+  if (f.open(KBD_FILE_OLD, FILE_O_READ)) {
+    if (f.read(o, 7) == 7) {
+      kbds[0].addr.addr_type = o[0];
+      memcpy(kbds[0].addr.addr, o + 1, 6);
+      kbds[0].saved = true;
+    }
+    f.close();
+  }
+}
+
+// Bonds of devices that are no longer registered: every new pairing leaves one file, and a
+// keyboard that pairs under a new address each time (IC-KP08) would fill the file system.
+static void kbd_prune_bonds() {
+  char keep[BLE_KBD_COUNT][13];
+  for (int i = 0; i < BLE_KBD_COUNT; i++) {
+    const uint8_t *a = kbds[i].addr.addr;
+    if (kbds[i].saved) snprintf(keep[i], sizeof(keep[i]), "%02X%02X%02X%02X%02X%02X", a[0], a[1], a[2], a[3], a[4], a[5]);
+    else keep[i][0] = 0;
+  }
+  char stale[8][13];
+  int n = 0;
+  {
+    File dir(BOND_DIR_CNTR, FILE_O_READ, InternalFS);
+    File file(InternalFS);
+    while (n < 8 && (file = dir.openNextFile(FILE_O_READ))) {
+      bool wanted = file.isDirectory();
+      for (int i = 0; i < BLE_KBD_COUNT; i++)
+        if (keep[i][0] && strcmp(file.name(), keep[i]) == 0) wanted = true;
+      if (!wanted && strlen(file.name()) == 12) strcpy(stale[n++], file.name());
+      file.close();
+    }
+    dir.close();
+  }
+  for (int i = 0; i < n; i++) {
+    char path[sizeof(BOND_DIR_CNTR) + 14];
+    snprintf(path, sizeof(path), BOND_DIR_CNTR "/%s", stale[i]);
+    InternalFS.remove(path);
+    DBG("removed the bond %s", stale[i]);
+  }
+}
 
 // Limited or general discoverable: what a keyboard in pairing mode advertises.
 static bool kbd_discoverable(ble_gap_evt_adv_report_t *rep) {
@@ -467,9 +581,9 @@ static bool set_addr(ble_gap_addr_t a) {
   return false;
 }
 
-// The keyboard knows the bridge by one address, whichever host is selected: the chip's own (which
+// A keyboard knows the bridge by one address, whichever host is selected: the chip's own (which
 // is also host 1's). Each other host has its own address, and the SoftDevice has only one at a
-// time, so for the moment the bridge connects to the keyboard (and pairs or encrypts) it takes the
+// time, so for the moment the bridge connects to a keyboard (and pairs or encrypts) it takes the
 // chip's address: advertising to hosts stops meanwhile, a host that is connected stays connected.
 static void kbd_addr_take() {
   if (host_sel == 0 || kbd_own_addr) return;
@@ -497,16 +611,18 @@ static void kbd_ble_evt(ble_evt_t *evt) {
   uint16_t conn = evt->evt.gap_evt.conn_handle;
   BLEConnection *c = Bluefruit.Connection(conn);
   if (!c || c->getRole() != BLE_GAP_ROLE_CENTRAL) return;
+  Kbd *k = kbd_by_conn(conn);
+  if (!k) k = &kbds[kbd_connecting_slot];        // the event can come before kbd_connect_cb() ran
   if (id == BLE_GAP_EVT_CONN_PARAM_UPDATE_REQUEST) {
-    kbd_want = evt->evt.gap_evt.params.conn_param_update_request.conn_params;
-    kbd_want.max_conn_interval = kbd_want.min_conn_interval;
-    kbd_settled = false;
-    kbd_want_valid = true;
+    k->want = evt->evt.gap_evt.params.conn_param_update_request.conn_params;
+    k->want.max_conn_interval = k->want.min_conn_interval;
+    k->settled = false;
+    k->want_valid = true;
     return;
   }
   ble_gap_conn_params_t p = evt->evt.gap_evt.params.conn_param_update.conn_params;
-  if (p.slave_latency == 0 || kbd_ready) {
-    kbd_settled = true;
+  if (p.slave_latency == 0 || k->ready) {
+    k->settled = true;
   } else {                                       // still setting up: no latency yet
     p.min_conn_interval = p.max_conn_interval;
     p.slave_latency = 0;
@@ -543,54 +659,76 @@ static bool kbd_write_req(uint16_t conn, uint16_t handle, const uint8_t *data, u
 }
 
 static void kbd_notify_cb(BLEClientCharacteristic *chr, uint8_t *data, uint16_t len) {
-  KbdReport r;
-  int i = chr - kbd_rep;
-  if (i < 0 || i >= KBD_MAX_REPORTS) return;
-  r.id = kbd_rep_id[i];
-  r.len = len > BLE_KBD_REPORT_MAX ? BLE_KBD_REPORT_MAX : len;
-  memcpy(r.data, data, r.len);
-  if (kbd_queue) xQueueSend(kbd_queue, &r, 0);
-  loop_wake();
+  for (auto &k : kbds) {
+    int i = chr - k.rep;
+    if (chr < k.rep || i >= KBD_MAX_REPORTS) continue;
+    KbdReport r;
+    r.slot = kbd_index(k);
+    r.id = k.rep_id[i];
+    r.len = len > BLE_KBD_REPORT_MAX ? BLE_KBD_REPORT_MAX : len;
+    memcpy(r.data, data, r.len);
+    if (kbd_queue) xQueueSend(kbd_queue, &r, 0);
+    loop_wake();
+    return;
+  }
 }
 
-// Every advertisement around comes here. The registered device: always. Else, in the pairing
-// window after power-on, a HID device nearby (nothing registered yet) or one right next to the
-// bridge in pairing mode (it then replaces the registered one).
+// Every advertisement around comes here. A registered device that is not connected: always.
+// Else, in the pairing window after power-on, a HID device nearby (nothing registered yet) or one
+// right next to the bridge in pairing mode: it takes a free slot, or with none free the slot of a
+// registered device that is not connected (the older one first).
 static void kbd_scan_cb(ble_gap_evt_adv_report_t *rep) {
-  bool is_saved = kbd_saved && rep->peer_addr.addr_type == kbd_addr.addr_type &&
-                  memcmp(rep->peer_addr.addr, kbd_addr.addr, 6) == 0;
-  bool take = is_saved;
-  if (!take && kbd_pair_window() && Bluefruit.Scanner.checkReportForUuid(rep, UUID16_SVC_HUMAN_INTERFACE_DEVICE)) {
-    take = kbd_saved ? rep->rssi >= BLE_KBD_REPLACE_RSSI && kbd_discoverable(rep) : rep->rssi >= BLE_KBD_PAIR_RSSI;
+  // A connection attempt is under way: this report was queued before the scanner stopped.
+  if (kbd_connecting_ms) return;
+  int slot = -1;
+  bool is_saved = false;
+  uint32_t now = millis();
+  for (int i = 0; i < BLE_KBD_COUNT; i++) {
+    if (!kbds[i].saved || !same_addr(rep->peer_addr, kbds[i].addr)) continue;
+    is_saved = true;                             // (if it is connected, this is somebody using its address: ignore)
+    if (kbds[i].conn == BLE_CONN_HANDLE_INVALID && !(kbds[i].retry_ms && (int32_t)(now - kbds[i].retry_ms) < 0)) slot = i;
   }
-  if (take && kbd_retry_ms && (int32_t)(millis() - kbd_retry_ms) < 0) take = false;   // it just failed: wait
-  if (take && !kbd_hold && rep->type.connectable) {
+  if (!is_saved && kbd_pair_window() && !(kbd_new_retry_ms && (int32_t)(now - kbd_new_retry_ms) < 0) &&
+      Bluefruit.Scanner.checkReportForUuid(rep, UUID16_SVC_HUMAN_INTERFACE_DEVICE) &&
+      (kbd_any_saved() ? rep->rssi >= BLE_KBD_REPLACE_RSSI && kbd_discoverable(rep) : rep->rssi >= BLE_KBD_PAIR_RSSI)) {
+    for (int i = 0; i < BLE_KBD_COUNT && slot < 0; i++)
+      if (!kbds[i].saved && kbds[i].conn == BLE_CONN_HANDLE_INVALID) slot = i;       // a free slot
+    for (int n = 1; n <= BLE_KBD_COUNT && slot < 0; n++) {                            // else the oldest one not connected
+      int i = (kbd_newest + n) % BLE_KBD_COUNT;
+      if (kbds[i].conn == BLE_CONN_HANDLE_INVALID) slot = i;
+    }
+  }
+  if (slot >= 0 && !kbd_hold && !kbd_setting_up() && rep->type.connectable) {
     const uint8_t *a = rep->peer_addr.addr;
-    DBG("connect to %02X:%02X:%02X:%02X:%02X:%02X rssi %d saved %d", a[5], a[4], a[3], a[2], a[1], a[0], rep->rssi, (int)is_saved);
+    DBG("connect to %02X:%02X:%02X:%02X:%02X:%02X rssi %d slot %d saved %d", a[5], a[4], a[3], a[2], a[1], a[0], rep->rssi, slot,
+        (int)is_saved);
     ble_gap_addr_t peer = rep->peer_addr;
+    kbd_connecting_slot = slot;
+    kbd_connecting_ms = millis() | 1;            // first: ble_kbd_task() must not start the scanner again meanwhile
     Bluefruit.Scanner.stop();                    // the address cannot change while scanning
     kbd_addr_take();
-    if (Bluefruit.Central.connect(&peer)) {
-      kbd_connecting_ms = millis() | 1;
-      return;
-    }
+    if (Bluefruit.Central.connect(&peer)) return;
     DBG("connect() failed");
+    kbd_connecting_ms = 0;
     kbd_addr_give();
     return;                                      // ble_kbd_task() starts the scanner again
   }
   Bluefruit.Scanner.resume();                    // the scanner pauses after every report
 }
 
-static void kbd_fail(uint16_t conn, uint8_t event) {
-  kbd_retry_ms = (millis() + BLE_KBD_RETRY_MS) | 1;
-  kbd_event(event);
-  BLEConnection *c = Bluefruit.Connection(conn);
-  if (c) c->disconnect();
+static void kbd_fail(Kbd &k, uint8_t code) {
+  BLEConnection *c = Bluefruit.Connection(k.conn);
+  if (!c || !c->connected()) return;             // the link is already gone (it never came up: 0x3E): just try again
+  uint32_t until = (millis() + BLE_KBD_RETRY_MS) | 1;
+  if (k.saved && same_addr(c->getPeerAddr(), k.addr)) k.retry_ms = until;
+  else kbd_new_retry_ms = until;
+  kbd_event(k, code);
+  c->disconnect();
 }
 
 // The descriptors of a Report characteristic: its Report Reference (report id, type) and the handle
 // of its Client Characteristic Configuration (0 when it has none).
-static bool kbd_report_ref(uint16_t conn, uint16_t value_handle, uint16_t end_handle, uint8_t &id, uint8_t &type, uint16_t &cccd) {
+static bool kbd_report_ref(Kbd &k, uint16_t value_handle, uint16_t end_handle, uint8_t &id, uint8_t &type, uint16_t &cccd) {
   cccd = 0;
   if (value_handle >= end_handle) return false;
   enum { MAX_DESC = 8 };
@@ -601,7 +739,7 @@ static bool kbd_report_ref(uint16_t conn, uint16_t value_handle, uint16_t end_ha
   uint16_t n = 0;
   for (int i = 0; i < 4 && !n; i++) {
     memset(rsp, 0, size);
-    n = Bluefruit.Discovery._discoverDescriptor(conn, rsp, size, range);
+    n = Bluefruit.Discovery._discoverDescriptor(k.conn, rsp, size, range);
   }
   uint16_t handle = 0;
   for (uint16_t i = 0; i < n && i < MAX_DESC; i++) {
@@ -615,136 +753,154 @@ static bool kbd_report_ref(uint16_t conn, uint16_t value_handle, uint16_t end_ha
   ble_gattc_char_t c = {};
   c.handle_value = handle;
   c.char_props.read = 1;
-  kbd_tmp._assign(&c);
+  k.tmp._assign(&c);
   uint8_t ref[2] = {0, 0};
-  bool ok = kbd_read(kbd_tmp, ref, 2) == 2;
+  bool ok = kbd_read(k.tmp, ref, 2) == 2;
   c.handle_value = BLE_GATT_HANDLE_INVALID;
-  kbd_tmp._assign(&c);
+  k.tmp._assign(&c);
   id = ref[0];
   type = ref[1];
   return ok;
 }
 
 // The link is encrypted: read what the device sends (report map, report ids), switch the reports on.
-static void kbd_setup(uint16_t conn) {
-  if (kbd_ready) return;
+static void kbd_setup(Kbd &k) {
+  if (k.ready) return;
+  uint16_t conn = k.conn;
   BLEConnection *c = Bluefruit.Connection(conn);
   // The keyboard's own connection parameter request usually comes right after it connected: let
   // that pass (kbd_ble_evt() brings the latency back to 0) before the reads start.
-  while (!kbd_want_valid && millis() - kbd_conn_ms < 1000) delay(20);
-  for (uint32_t t = millis(); kbd_want_valid && !kbd_settled && millis() - t < 5000;) delay(20);
-  DBG("parameters settled: asked %d, settled %d", (int)kbd_want_valid, (int)kbd_settled);
+  while (!k.want_valid && millis() - k.conn_ms < 1000) delay(20);
+  for (uint32_t t = millis(); k.want_valid && !k.settled && millis() - t < 5000;) delay(20);
+  // A bigger ATT MTU for reports longer than 20 bytes (the keyboard may refuse: then 20 it is).
+  if (c && c->getMtu() < BLE_KBD_ATT_MTU && c->requestMtuExchange(BLE_KBD_ATT_MTU)) {
+    for (uint32_t t = millis(); c->getMtu() <= 23 && millis() - t < 1000;) delay(20);
+  }
+  DBG("slot %u: parameters asked %d settled %d, MTU %u", kbd_index(k), (int)k.want_valid, (int)k.settled, c ? c->getMtu() : 0);
   uint16_t end = Bluefruit.Discovery.getHandleRange().end_handle;
   uint8_t inputs = 0;
   for (int i = 0; i < KBD_MAX_REPORTS; i++) {
-    kbd_rep_id[i] = 0;
-    kbd_rep_type[i] = 0;
-    if (!kbd_rep[i].discovered()) continue;
+    k.rep_id[i] = 0;
+    k.rep_type[i] = 0;
+    k.rep_cccd[i] = 0;
+    if (!k.rep[i].discovered()) continue;
     // up to the next Report characteristic we know of, else the end of the service
     uint16_t stop = end;
     for (int j = 0; j < KBD_MAX_REPORTS; j++)
-      if (kbd_rep[j].discovered() && kbd_rep[j].valueHandle() > kbd_rep[i].valueHandle() && kbd_rep[j].valueHandle() - 2 < stop)
-        stop = kbd_rep[j].valueHandle() - 2;
-    bool ok = kbd_report_ref(conn, kbd_rep[i].valueHandle(), stop, kbd_rep_id[i], kbd_rep_type[i], kbd_rep_cccd[i]);
-    DBG("report %d: handle %u ref %d id %u type %u cccd %u props 0x%02X", i, kbd_rep[i].valueHandle(), (int)ok, kbd_rep_id[i],
-        kbd_rep_type[i], kbd_rep_cccd[i], kbd_rep[i].properties());
-    if (!ok) kbd_rep_type[i] = 0;
+      if (k.rep[j].discovered() && k.rep[j].valueHandle() > k.rep[i].valueHandle() && k.rep[j].valueHandle() - 2 < stop)
+        stop = k.rep[j].valueHandle() - 2;
+    bool ok = kbd_report_ref(k, k.rep[i].valueHandle(), stop, k.rep_id[i], k.rep_type[i], k.rep_cccd[i]);
+    DBG("report %d: handle %u ref %d id %u type %u cccd %u props 0x%02X", i, k.rep[i].valueHandle(), (int)ok, k.rep_id[i],
+        k.rep_type[i], k.rep_cccd[i], k.rep[i].properties());
+    if (!ok) k.rep_type[i] = 0;
   }
-  // The map is read in pieces: read it until two readings agree, so a piece answered late (and
-  // taken for the next one) cannot go unnoticed.
-  static uint8_t check[KBD_MAP_MAX];
-  uint16_t n = 0;
-  for (int i = 0; i < 4; i++) {
-    uint16_t a = kbd_read(kbd_map, kbd_map_buf, KBD_MAP_MAX);
-    uint16_t b = a ? kbd_read(kbd_map, check, KBD_MAP_MAX) : 0;
-    if (a && a == b && memcmp(kbd_map_buf, check, a) == 0) {
-      n = a;
-      break;
-    }
-    DBG("report map: readings differ (%u, %u)", a, b);
+  // The loop still has the previous device's map to take: wait for it (it takes it within a pass).
+  for (uint32_t t = millis(); millis() - t < 1000;) {
+    bool pending = false;
+    for (auto &o : kbds) pending |= o.map_new;
+    if (!pending) break;
+    delay(5);
+  }
+  // The map is read in pieces: read it until two readings agree (length and checksum), so a piece
+  // answered late (and taken for the next one) cannot go unnoticed.
+  uint16_t n = 0, last_len = 0;
+  uint32_t last_sum = 0;
+  for (int i = 0; i < 6 && !n; i++) {
+    uint16_t len = kbd_read(k.map, kbd_map_buf, KBD_MAP_MAX);
+    uint32_t sum = 2166136261u;                  // FNV-1a
+    for (uint16_t j = 0; j < len; j++) sum = (sum ^ kbd_map_buf[j]) * 16777619u;
+    if (len && len == last_len && sum == last_sum) n = len;
+    else if (i) DBG("report map: readings differ (%u, %u)", last_len, len);
+    last_len = len;
+    last_sum = sum;
   }
   DBG("report map: %u bytes", n);
   if (!n) {
-    kbd_fail(conn, 4);
+    kbd_fail(k, 4);
     return;
   }
   // Report protocol is what a HID device starts every connection in: nothing to switch.
   static const uint8_t notify_on[2] = {1, 0};
   for (int i = 0; i < KBD_MAX_REPORTS; i++) {
-    if (kbd_rep_type[i] != 1 || !kbd_rep[i].discovered() || !kbd_rep_cccd[i]) continue;   // 1 = input
-    bool en = kbd_write_req(conn, kbd_rep_cccd[i], notify_on, 2);
-    DBG("report %d (id %u): notify %d", i, kbd_rep_id[i], (int)en);
+    if (k.rep_type[i] != 1 || !k.rep[i].discovered() || !k.rep_cccd[i]) continue;   // 1 = input
+    bool en = kbd_write_req(conn, k.rep_cccd[i], notify_on, 2);
+    DBG("report %d (id %u): notify %d", i, k.rep_id[i], (int)en);
     if (en) inputs++;
   }
   if (!inputs) {
-    kbd_fail(conn, 4);
+    kbd_fail(k, 4);
     return;
   }
-  ble_gap_addr_t peer = c ? c->getPeerAddr() : kbd_addr;
-  if (c && (!kbd_saved || peer.addr_type != kbd_addr.addr_type || memcmp(peer.addr, kbd_addr.addr, 6) != 0)) {
-    kbd_addr = peer;                            // registered (or replaced): from now on this device
-    File f(InternalFS);
-    InternalFS.remove(KBD_FILE);
-    if (f.open(KBD_FILE, FILE_O_WRITE)) {
-      uint8_t d[7] = {kbd_addr.addr_type};
-      memcpy(d + 1, kbd_addr.addr, 6);
-      f.write(d, 7);
-      f.close();
-    }
-    kbd_saved = true;
+  ble_gap_addr_t peer = c ? c->getPeerAddr() : k.addr;
+  if (c && (!k.saved || !same_addr(peer, k.addr))) {     // registered (or replaced): from now on this device
+    for (auto &o : kbds)
+      if (&o != &k && o.saved && same_addr(o.addr, peer)) o.saved = false;
+    k.addr = peer;
+    k.saved = true;
+    kbd_newest = kbd_index(k);
+    kbd_save();
+    kbd_prune_bonds();                           // the bond of the device it replaced
   }
-  kbd_map_len = n;
-  kbd_map_new = true;
-  kbd_ready = true;
-  kbd_retry_ms = 0;
-  if (kbd_want_valid) sd_ble_gap_conn_param_update(conn, &kbd_want);   // now the keyboard may save power
+  k.map_len = n;
+  k.map_new = true;
+  k.ready = true;
+  k.retry_ms = 0;
+  if (k.want_valid) sd_ble_gap_conn_param_update(conn, &k.want);   // now the keyboard may save power
   kbd_addr_give();
-  kbd_event(1);
+  kbd_event(k, 1);
 }
 
 static void kbd_connect_cb(uint16_t conn) {
+  BLEConnection *peer = Bluefruit.Connection(conn);
+  uint8_t slot = kbd_connecting_slot < BLE_KBD_COUNT ? kbd_connecting_slot : 0;
+  // a registered device always goes to its own slot, whatever the attempt was started for
+  for (uint8_t i = 0; peer && i < BLE_KBD_COUNT; i++)
+    if (kbds[i].saved && kbds[i].conn == BLE_CONN_HANDLE_INVALID && same_addr(peer->getPeerAddr(), kbds[i].addr)) slot = i;
+  Kbd &k = kbds[slot];
   kbd_connecting_ms = 0;
-  kbd_ready = false;
-  kbd_conn = conn;
-  kbd_conn_ms = millis();
-  kbd_event(3);
+  k.ready = false;
+  k.conn = conn;
+  k.conn_ms = millis();
+  kbd_event(k, 3);
   BLEConnection *c = Bluefruit.Connection(conn);
-  bool found = c && kbd_svc.discover(conn);
+  bool found = c && k.svc.discover(conn);
   uint8_t chars = 0;
   if (found) {
-    BLEClientCharacteristic *list[2 + KBD_MAX_REPORTS] = {&kbd_proto, &kbd_map};
-    for (int i = 0; i < KBD_MAX_REPORTS; i++) list[2 + i] = &kbd_rep[i];
-    chars = Bluefruit.Discovery.discoverCharacteristic(conn, list, 2 + KBD_MAX_REPORTS);
+    BLEClientCharacteristic *list[1 + KBD_MAX_REPORTS] = {&k.map};
+    for (int i = 0; i < KBD_MAX_REPORTS; i++) list[1 + i] = &k.rep[i];
+    chars = Bluefruit.Discovery.discoverCharacteristic(conn, list, 1 + KBD_MAX_REPORTS);
   }
-  DBG("link up conn %u: HID service %d, %u characteristics, map %d, bonded %d, secured %d", conn, (int)found, chars,
-      (int)kbd_map.discovered(), c ? c->bonded() : -1, c ? c->secured() : -1);
-  if (!found || !kbd_map.discovered()) {
-    kbd_fail(conn, 4);
+  DBG("slot %u link up conn %u: HID service %d, %u characteristics, map %d, bonded %d, secured %d", kbd_index(k), conn, (int)found,
+      chars, (int)k.map.discovered(), c ? c->bonded() : -1, c ? c->secured() : -1);
+  if (!found || !k.map.discovered()) {
+    kbd_fail(k, 4);
     return;
   }
   // A device we are bonded with: Bluefruit already started the encryption (kbd_secured_cb
   // follows). A new one: pair (Just Works, no passkey) and bond.
-  if (c->secured()) kbd_setup(conn);
+  if (c->secured()) kbd_setup(k);
   else if (!c->bonded()) c->requestPairing();
 }
 
 static void kbd_secured_cb(uint16_t conn) {
   BLEConnection *c = Bluefruit.Connection(conn);
-  DBG("secured cb conn %u role %d secured %d (kbd conn %u)", conn, c ? c->getRole() : -1, c ? c->secured() : -1, kbd_conn);
-  if (!c || c->getRole() != BLE_GAP_ROLE_CENTRAL || conn != kbd_conn) return;
-  if (c->secured() && kbd_map.discovered()) kbd_setup(conn);
+  Kbd *k = kbd_by_conn(conn);
+  DBG("secured cb conn %u role %d secured %d", conn, c ? c->getRole() : -1, c ? c->secured() : -1);
+  if (!c || !k || c->getRole() != BLE_GAP_ROLE_CENTRAL) return;
+  if (c->secured() && k->map.discovered()) kbd_setup(*k);
 }
 
 static void kbd_disconnect_cb(uint16_t conn, uint8_t reason) {
   DBG("central disconnect conn %u reason 0x%02X", conn, reason);
-  if (conn != kbd_conn) return;
-  bool was_ready = kbd_ready;
-  kbd_conn = BLE_CONN_HANDLE_INVALID;
-  kbd_ready = false;
+  Kbd *k = kbd_by_conn(conn);
+  if (!k) return;
+  bool was_ready = k->ready;
+  k->conn = BLE_CONN_HANDLE_INVALID;
+  k->ready = false;
+  k->want_valid = k->settled = false;
   kbd_lost_ms = millis();
-  kbd_want_valid = kbd_settled = false;
-  kbd_addr_give();
-  kbd_event(was_ready ? 2 : 6);                 // 6: gone before it was usable (the loop releases nothing)
+  if (!kbd_setting_up()) kbd_addr_give();
+  kbd_event(*k, was_ready ? 2 : 6);             // 6: gone before it was usable
 }
 
 static void kbd_scan_hold(bool hold) {
@@ -753,33 +909,28 @@ static void kbd_scan_hold(bool hold) {
 }
 
 static void kbd_begin() {
-  kbd_queue = xQueueCreate(16, sizeof(KbdReport));
-  kbd_evt_queue = xQueueCreate(4, 1);
+  kbd_queue = xQueueCreate(8, sizeof(KbdReport));
+  kbd_evt_queue = xQueueCreate(8, 1);
   kbd_boot_ms = millis();
-  File f(InternalFS);
-  uint8_t d[7];
-  if (f.open(KBD_FILE, FILE_O_READ)) {
-    if (f.read(d, 7) == 7) {
-      kbd_addr.addr_type = d[0];
-      memcpy(kbd_addr.addr, d + 1, 6);
-      kbd_saved = true;
+  kbd_load();
+  kbd_prune_bonds();
+  for (auto &k : kbds) {
+    DBG("slot %u: registered %d  %02X:%02X:%02X:%02X:%02X:%02X type %u", kbd_index(k), (int)k.saved, k.addr.addr[5], k.addr.addr[4],
+        k.addr.addr[3], k.addr.addr[2], k.addr.addr[1], k.addr.addr[0], k.addr.addr_type);
+    k.svc.begin();
+    k.map.begin(&k.svc);
+    for (int i = 0; i < KBD_MAX_REPORTS; i++) {
+      k.rep[i].uuid = BLEUuid((uint16_t)UUID16_CHR_REPORT);
+      k.rep[i].begin(&k.svc);
+      k.rep[i].setNotifyCallback(kbd_notify_cb);
     }
-    f.close();
+    k.tmp.begin(&k.svc);
   }
-  DBG("saved keyboard: %d  %02X:%02X:%02X:%02X:%02X:%02X type %u", (int)kbd_saved, kbd_addr.addr[5], kbd_addr.addr[4],
-      kbd_addr.addr[3], kbd_addr.addr[2], kbd_addr.addr[1], kbd_addr.addr[0], kbd_addr.addr_type);
-  kbd_svc.begin();
-  kbd_proto.begin(&kbd_svc);
-  kbd_map.begin(&kbd_svc);
-  for (int i = 0; i < KBD_MAX_REPORTS; i++) {
-    kbd_rep[i].uuid = BLEUuid((uint16_t)UUID16_CHR_REPORT);
-    kbd_rep[i].begin(&kbd_svc);
-    kbd_rep[i].setNotifyCallback(kbd_notify_cb);
-  }
-  kbd_tmp.begin(&kbd_svc);
   Bluefruit.Central.setConnectCallback(kbd_connect_cb);
   Bluefruit.Central.setDisconnectCallback(kbd_disconnect_cb);
-  Bluefruit.Central.setConnInterval(6, 12);      // 7.5 - 15 ms; the device may ask for its own
+  // 15 ms: with 7.5 ms two keyboard links and the host link do not fit side by side, and new
+  // connections then often fail to come up (reason 0x3E). The device may ask for its own.
+  Bluefruit.Central.setConnInterval(12, 12);
   Bluefruit.Security.setSecuredCallback(kbd_secured_cb);
   Bluefruit.setEventCallback(kbd_ble_evt);
   Bluefruit.Scanner.setRxCallback(kbd_scan_cb);
@@ -789,46 +940,62 @@ static void kbd_begin() {
 }
 
 static void kbd_forget() {
-  BLEConnection *c = Bluefruit.Connection(kbd_conn);
-  if (c && c->connected()) c->disconnect();
+  for (auto &k : kbds) {
+    BLEConnection *c = Bluefruit.Connection(k.conn);
+    if (c && c->connected()) c->disconnect();
+  }
   uint32_t t = millis();
   while (Bluefruit.Central.connected() && millis() - t < 1000) delay(10);
   Bluefruit.Central.clearBonds();
   InternalFS.remove(KBD_FILE);
-  kbd_saved = false;
-  kbd_retry_ms = 0;
+  InternalFS.remove(KBD_FILE_OLD);
+  for (auto &k : kbds) {
+    k.saved = false;
+    k.retry_ms = 0;
+  }
+  kbd_new_retry_ms = 0;
   kbd_boot_ms = millis();                        // a new pairing window
 }
 
-bool ble_kbd_connected() { return kbd_ready; }
+bool ble_kbd_connected() {
+  for (auto &k : kbds)
+    if (k.ready) return true;
+  return false;
+}
 void ble_kbd_forget() {
   kbd_scan_hold(true);
   kbd_forget();
   kbd_scan_hold(false);
 }
 
-bool ble_take_kbd_map(const uint8_t *&map, uint16_t &len) {
-  if (!kbd_map_new) return false;
-  kbd_map_new = false;
-  map = kbd_map_buf;
-  len = kbd_map_len;
-  return true;
+bool ble_take_kbd_map(uint8_t &slot, const uint8_t *&map, uint16_t &len) {
+  for (auto &k : kbds) {
+    if (!k.map_new) continue;
+    k.map_new = false;
+    slot = kbd_index(k);
+    map = kbd_map_buf;
+    len = k.map_len;
+    return true;
+  }
+  return false;
 }
 
-bool ble_take_kbd_report(uint8_t &id, uint8_t *data, uint8_t &len) {
+bool ble_take_kbd_report(uint8_t &slot, uint8_t &id, uint8_t *data, uint8_t &len) {
   KbdReport r;
   if (!kbd_queue || xQueueReceive(kbd_queue, &r, 0) != pdTRUE) return false;
+  slot = r.slot;
   id = r.id;
   len = r.len;
   memcpy(data, r.data, r.len);
   return true;
 }
 
-bool ble_kbd_output(uint8_t id, const uint8_t *data, uint8_t len) {
-  if (!kbd_ready) return false;
+bool ble_kbd_output(uint8_t slot, uint8_t id, const uint8_t *data, uint8_t len) {
+  if (slot >= BLE_KBD_COUNT || !kbds[slot].ready) return false;
+  Kbd &k = kbds[slot];
   for (int i = 0; i < KBD_MAX_REPORTS; i++) {
-    if (kbd_rep_type[i] != 2 || kbd_rep_id[i] != id || !kbd_rep[i].discovered()) continue;   // 2 = output
-    return kbd_rep[i].write(data, len) == len;   // write without response
+    if (k.rep_type[i] != 2 || k.rep_id[i] != id || !k.rep[i].discovered()) continue;   // 2 = output
+    return k.rep[i].write(data, len) == len;     // write without response
   }
   return false;
 }
@@ -842,22 +1009,27 @@ uint8_t ble_take_kbd_event() {
 void ble_kbd_task() {
   if (!ble_ok) return;
   uint32_t now = millis();
-  if (kbd_conn != BLE_CONN_HANDLE_INVALID) {
-    // connected but still not usable: pairing refused, a stale bond
-    if (!kbd_ready && now - kbd_conn_ms > BLE_KBD_SETUP_TIMEOUT_MS) {
-      DBG("set-up timed out");
-      kbd_conn_ms = now;
-      kbd_fail(kbd_conn, 5);
+  bool missing = false;                          // a registered device is not connected
+  bool room = false;                             // a slot has no connection
+  for (auto &k : kbds) {
+    if (k.conn == BLE_CONN_HANDLE_INVALID) {
+      room = true;
+      if (k.saved) missing = true;
+    } else if (!k.ready && now - k.conn_ms > BLE_KBD_SETUP_TIMEOUT_MS) {
+      // connected but still not usable: pairing refused, a stale bond
+      DBG("slot %u: set-up timed out", kbd_index(k));
+      k.conn_ms = now;
+      kbd_fail(k, 5);
     }
-    return;
   }
+  if (kbd_setting_up()) return;                  // one at a time
   if (kbd_connecting_ms && now - kbd_connecting_ms > 5000) {   // it stopped advertising meanwhile
     sd_ble_gap_connect_cancel();
     kbd_connecting_ms = 0;
     kbd_addr_give();
   }
-  bool want = !kbd_hold && (kbd_saved || kbd_pair_window());
-  // fast in the pairing window and right after the keyboard left, slow otherwise
+  bool want = !kbd_hold && (missing || (room && kbd_pair_window()));
+  // fast in the pairing window and right after a keyboard left, slow otherwise
   bool slow = !kbd_pair_window() && now - kbd_lost_ms > BLE_KBD_SCAN_FAST_MS;
   if (slow != kbd_scan_slow && !kbd_connecting_ms) {
     kbd_scan_slow = slow;
@@ -867,7 +1039,7 @@ void ble_kbd_task() {
   }
   if (want && !kbd_connecting_ms && !Bluefruit.Scanner.isRunning()) {
     bool ok = Bluefruit.Scanner.start(0);
-    DBG("scanner start -> %d (saved %d)", ok, (int)kbd_saved);
+    DBG("scanner start -> %d (slow %d)", ok, (int)kbd_scan_slow);
   } else if (!want && Bluefruit.Scanner.isRunning() && !kbd_connecting_ms) {
     Bluefruit.Scanner.stop();
   }
@@ -880,9 +1052,9 @@ static void kbd_begin() {}
 static void kbd_forget() {}
 bool ble_kbd_connected() { return false; }
 void ble_kbd_forget() {}
-bool ble_take_kbd_map(const uint8_t *&, uint16_t &) { return false; }
-bool ble_take_kbd_report(uint8_t &, uint8_t *, uint8_t &) { return false; }
-bool ble_kbd_output(uint8_t, const uint8_t *, uint8_t) { return false; }
+bool ble_take_kbd_map(uint8_t &, const uint8_t *&, uint16_t &) { return false; }
+bool ble_take_kbd_report(uint8_t &, uint8_t &, uint8_t *, uint8_t &) { return false; }
+bool ble_kbd_output(uint8_t, uint8_t, const uint8_t *, uint8_t) { return false; }
 uint8_t ble_take_kbd_event() { return 0; }
 void ble_kbd_task() {}
 #endif

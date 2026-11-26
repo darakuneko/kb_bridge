@@ -38,8 +38,8 @@ void link_send2(uint8_t type, const uint8_t *h, uint8_t hl, const uint8_t *d, ui
   events.push_back(s);
 }
 void link_send(uint8_t type, const uint8_t *p, uint8_t len) { link_send2(type, p, len, nullptr, 0); }
-bool ble_kbd_output(uint8_t id, const uint8_t *d, uint8_t len) {
-  snprintf(tmp, sizeof tmp, "bleout %u %u %02x", id, len, d[0]);
+bool ble_kbd_output(uint8_t slot, uint8_t id, const uint8_t *d, uint8_t len) {
+  snprintf(tmp, sizeof tmp, "bleout %u %u %u %02x", slot, id, len, d[0]);
   return record(tmp);
 }
 
@@ -308,30 +308,36 @@ int main() {
   bridge_task(true, 1);
   events.clear();
   const uint8_t ble_b[8] = {0, 0, 0x05, 0, 0, 0, 0, 0};
-  bridge_ble_report(1, ble_b, 8);                              // not attached yet: nothing
+  bridge_ble_report(0, 1, ble_b, 8);                           // not attached yet: nothing
   bridge_task(true, 1);
   expect({});
-  bridge_ble_attach(ble_map, sizeof ble_map);
+  bridge_ble_attach(0, ble_map, sizeof ble_map);
   // reports arrive without their id (it comes from the Report Reference): shift + A, volume up, mouse
   const uint8_t ble_a[8] = {0x02, 0, 0x04, 0, 0, 0, 0, 0};
   const uint8_t ble_vol[2] = {0xE9, 0x00}, ble_none[2] = {0, 0};
   const uint8_t ble_mouse[5] = {0x01, 5, 0xFD, 0, 0};
-  bridge_ble_report(1, ble_a, 8);
-  bridge_ble_report(2, ble_vol, 2);
-  bridge_ble_report(2, ble_none, 2);
-  bridge_ble_report(4, ble_mouse, 5);
+  bridge_ble_report(0, 1, ble_a, 8);
+  bridge_ble_report(0, 2, ble_vol, 2);
+  bridge_ble_report(0, 2, ble_none, 2);
+  bridge_ble_report(0, 4, ble_mouse, 5);
   bridge_task(true, 1);
   expect({"kb 02 04 00 00 00 00 00", "cc 00e9", "cc 0000", "mouse 01 5 -3 0 0"});
-  // host LEDs (caps lock) reach the BLE keyboard's output report (id 1, one byte)
+  // a second BLE device (the same map) adds its key B to what the first one holds
+  bridge_ble_attach(1, ble_map, sizeof ble_map);
+  bridge_ble_report(1, 1, ble_b, 8);
+  bridge_task(true, 1);
+  expect({"kb 02 04 05 00 00 00 00"});
+  // host LEDs (caps lock) reach both devices' output report (id 1, one byte)
   bridge_host_leds(0x02);
-  expect({"bleout 1 1 02"});
-  // it goes away with shift + A held and a button down: everything is released
-  bridge_ble_detach();
+  expect({"bleout 0 1 1 02", "bleout 1 1 1 02"});
+  // the first goes away with shift + A held and a button down: its part is released, B stays
+  bridge_ble_detach(0);
   bridge_task(true, 1);
-  expect({"kb 00 00 00 00 00 00 00", "mouse 00 0 0 0 0"});
-  bridge_ble_report(1, ble_b, 8);                              // detached: ignored
+  expect({"kb 00 05 00 00 00 00 00", "mouse 00 0 0 0 0"});
+  bridge_ble_report(0, 1, ble_a, 8);                           // detached: ignored
+  bridge_ble_detach(1);
   bridge_task(true, 1);
-  expect({});
+  expect({"kb 00 00 00 00 00 00 00"});
 
   printf("all bridge tests passed\n");
   return 0;

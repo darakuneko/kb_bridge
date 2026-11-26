@@ -4,7 +4,7 @@
 #   fw/build.sh            outputs in fw/build/
 set -euo pipefail
 cd "$(dirname "$0")"
-FQBN=adafruit:nrf52:feather52832
+FQBN=${FQBN:-adafruit:nrf52:feather52832}        # e.g. FQBN=adafruit:nrf52:feather52832:debug=l1 for the core's own messages
 OUT=build
 NRFUTIL=${NRFUTIL:-.venv/bin/adafruit-nrfutil}
 mkdir -p "$OUT"

@@ -359,7 +359,7 @@ void loop() {
     static uint32_t beat_ms;
     if (millis() - beat_ms >= 500) {
       beat_ms = millis();
-      DBG("loop alive, reset reason 0x%08lX", (unsigned long)reset_reason);
+      DBG("loop alive, reset reason 0x%08lX, heap free %d of %d", (unsigned long)reset_reason, dbgHeapFree(), dbgHeapTotal());
     }
   }
   while (Serial.available()) {                     // debug commands from the serial port
@@ -368,29 +368,33 @@ void loop() {
       DBG("forget the BLE keyboard");
       ble_kbd_forget();
     }
+    if (ch == 'm') dbgMemInfo();                   // heap, stacks (the core's report)
   }
 #endif
-  const uint8_t *kbd_map;                          // BLE keyboard / mouse
+  const uint8_t *kbd_map;                          // BLE keyboards / mice
   uint16_t kbd_map_len;
-  if (ble_take_kbd_map(kbd_map, kbd_map_len)) bridge_ble_attach(kbd_map, kbd_map_len);
+  uint8_t kbd_slot;
+  while (ble_take_kbd_map(kbd_slot, kbd_map, kbd_map_len)) bridge_ble_attach(kbd_slot, kbd_map, kbd_map_len);
   uint8_t kbd_id, kbd_len, kbd_data[BLE_KBD_REPORT_MAX];
-  while (ble_take_kbd_report(kbd_id, kbd_data, kbd_len)) {
+  while (ble_take_kbd_report(kbd_slot, kbd_id, kbd_data, kbd_len)) {
 #if KBB_DEBUG
-    Serial.printf("[%lu] report id %u:", (unsigned long)millis(), kbd_id);
+    Serial.printf("[%lu] slot %u report id %u:", (unsigned long)millis(), kbd_slot, kbd_id);
     for (uint8_t i = 0; i < kbd_len; i++) Serial.printf(" %02X", kbd_data[i]);
     Serial.print("\r\n");
 #endif
-    bridge_ble_report(kbd_id, kbd_data, kbd_len);
+    bridge_ble_report(kbd_slot, kbd_id, kbd_data, kbd_len);
     busy_ms = millis();
   }
   ble_kbd_task();
-  switch (ble_take_kbd_event()) {
-    case 1: ui_flash(true, 2); break;              // ready: green x2
-    case 2: bridge_ble_detach(); ui_flash(false, 1); break;   // gone: red x1
-    case 3: ui_flash(true, 1); break;              // link is up: green x1
-    case 4: ui_flash(false, 2); break;             // not usable (no report map / no input report): red x2
-    case 5: ui_flash(false, 3); break;             // pairing / set-up timed out: red x3
-    default: break;
+  for (uint8_t e; (e = ble_take_kbd_event()) != 0;) {
+    switch (e & 0x0F) {
+      case 1: ui_flash(true, 2); break;            // ready: green x2
+      case 2: bridge_ble_detach(e >> 4); ui_flash(false, 1); break;   // gone: red x1
+      case 3: ui_flash(true, 1); break;            // link is up: green x1
+      case 4: ui_flash(false, 2); break;           // not usable (no report map / no input report): red x2
+      case 5: ui_flash(false, 3); break;           // pairing / set-up timed out: red x3
+      default: break;
+    }
   }
   if (bridge_pending_reports()) busy_ms = millis();
 

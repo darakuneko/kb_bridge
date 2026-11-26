@@ -14,7 +14,11 @@ MEMORY
    * - Concurrent connection peripheral + central + secure links
    * - Event Len, HVN queue, Write CMD queue
    */ 
-  RAM (rwx) :  ORIGIN = 0x20005000, LENGTH = 0x20010000 - 0x20005000
+  /* KB Bridge: 1 peripheral link (ATT MTU 64, event length 6, 4 notifications queued) + 2 central
+   * links (ATT MTU 67, event length 2). sd_ble_enable() asked for 0x20003890 with that (2026-11-26, the core's
+   * debug level 1 prints it: FQBN=adafruit:nrf52:feather52832:debug=l1). Check it again after
+   * changing the SoftDevice configuration in ble.cpp. */
+  RAM (rwx) :  ORIGIN = 0x20003900, LENGTH = 0x20010000 - 0x20003900
 }
 
 SECTIONS

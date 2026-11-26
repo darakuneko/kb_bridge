@@ -40,7 +40,7 @@ void link_send2(uint8_t type, const uint8_t *h, uint8_t hl, const uint8_t *d, ui
   events.push_back(s);
 }
 void link_send(uint8_t type, const uint8_t *p, uint8_t len) { link_send2(type, p, len, nullptr, 0); }
-bool ble_kbd_output(uint8_t, const uint8_t *, uint8_t) { return true; }
+bool ble_kbd_output(uint8_t, uint8_t, const uint8_t *, uint8_t) { return true; }
 
 // ---- QMK-like descriptors -------------------------------------------------------------------
 // interface 0: boot keyboard (no report ids) with LED output

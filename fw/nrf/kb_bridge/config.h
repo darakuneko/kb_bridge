@@ -101,25 +101,29 @@
 #define SYSTEM_OFF_IDLE_MS       600000   // build.sh: EXTRA_FLAGS=-DSYSTEM_OFF_IDLE_MS=30000 to test
 #endif
 
-// ---- BLE keyboard / mouse as the input ---------------------------------------------------------
-// KB Bridge also connects to one BLE keyboard or mouse (central role, HID over GATT, report
-// protocol) and feeds its reports into the same path as a USB keyboard: own keymap, hosts, media
-// keys, mouse. It always uses the bridge's own keymap (a Vial keyboard's own Vial is not passed on).
+// ---- BLE keyboards / mice as the input -----------------------------------------------------
+// KB Bridge also connects to up to BLE_KBD_COUNT BLE keyboards or mice (central role, HID over
+// GATT, report protocol) and feeds their reports into the same path as a USB keyboard: own
+// keymap, hosts, media keys, mouse. They always use the bridge's own keymap (a Vial keyboard's own
+// Vial is not passed on).
 // Registering: the first BLE_KBD_PAIR_WINDOW_MS after power-on the bridge connects to a device in
 // pairing mode that is close and remembers its address. With one already registered the new one
-// must be right next to the bridge (BLE_KBD_REPLACE_RSSI) and discoverable, and it then replaces
-// the registered one: a keyboard that takes a new address whenever it enters pairing mode
-// (iClever IC-KP08) is registered again by power-cycling the bridge.
+// must be right next to the bridge (BLE_KBD_REPLACE_RSSI) and discoverable. It takes a free place;
+// with none free it replaces a registered device that is not connected (the older one first): a
+// keyboard that takes a new address whenever it enters pairing mode (iClever IC-KP08) is
+// registered again by power-cycling the bridge.
 // Forgetting: PAIR + LOW-I held (forget everything).
 #define BLE_KBD_ENABLE           1
+#define BLE_KBD_COUNT            2
 #define BLE_KBD_PAIR_WINDOW_MS   120000
 #define BLE_KBD_PAIR_RSSI        (-80)
 #define BLE_KBD_REPLACE_RSSI     (-60)
 #define BLE_KBD_SETUP_TIMEOUT_MS 20000   // connected but not usable (pairing, discovery) this long: drop it
 #define BLE_KBD_RETRY_MS         30000   // after a failed set-up: leave it (and the hosts' advertising) alone this long
-#define BLE_KBD_REPORT_MAX       20      // input report bytes (ATT MTU 23)
+#define BLE_KBD_REPORT_MAX       64      // input report bytes
+#define BLE_KBD_ATT_MTU          (BLE_KBD_REPORT_MAX + 3)
 // Looking for the keyboard: the receiver is on for `window` out of every `interval` (x 0.625 ms).
-// Fast after power-on and after the keyboard left (it comes back within seconds, or a new one is
+// Fast after power-on and after a keyboard left (it comes back within seconds, or a new one is
 // being registered), then slow: a sleeping keyboard advertises fast when a key wakes it, so 40 ms
 // in every 500 ms still finds it within about a second, at a twelfth of the current.
 #define BLE_KBD_SCAN_FAST_MS     30000

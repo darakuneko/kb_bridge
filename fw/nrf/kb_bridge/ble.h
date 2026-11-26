@@ -31,15 +31,18 @@ uint32_t ble_connect_count();
 bool ble_take_leds(uint8_t &leds);            // keyboard LED output report from the host
 bool ble_take_vial_output(uint8_t buf[32]);   // Vial raw HID output report from the host
 
-// ---- BLE keyboard / mouse as the input (BLE_KBD_ENABLE, config.h) ---------------------------
-bool ble_kbd_connected();                     // a BLE keyboard / mouse is connected and sends reports
-// Its HID report map, once after it connected (valid until the next one connects).
-bool ble_take_kbd_map(const uint8_t *&map, uint16_t &len);
+// ---- BLE keyboards / mice as the input (BLE_KBD_ENABLE, config.h) ---------------------------
+// `slot` is 0 .. BLE_KBD_COUNT - 1: one registered device each.
+bool ble_kbd_connected();                     // at least one is connected and sends reports
+// A device's HID report map, once after it connected. Parse it before the next call into ble_*():
+// the buffer is shared by the slots.
+bool ble_take_kbd_map(uint8_t &slot, const uint8_t *&map, uint16_t &len);
 // One input report: its report id (0 = none) and data without the id (up to BLE_KBD_REPORT_MAX).
-bool ble_take_kbd_report(uint8_t &id, uint8_t *data, uint8_t &len);
-bool ble_kbd_output(uint8_t id, const uint8_t *data, uint8_t len);   // an output report (keyboard LEDs) to it
-// For the LED: 0 none, 1 ready, 2 gone, 3 link is up (setting up), 4 not usable (no report map or
-// no input report), 5 pairing / set-up did not finish in time, 6 gone before it was usable.
+bool ble_take_kbd_report(uint8_t &slot, uint8_t &id, uint8_t *data, uint8_t &len);
+bool ble_kbd_output(uint8_t slot, uint8_t id, const uint8_t *data, uint8_t len);   // an output report (keyboard LEDs)
+// For the LED and the bridge: 0 none, else (slot << 4) | code. Codes: 1 ready, 2 gone, 3 link is up
+// (setting up), 4 not usable (no report map or no input report), 5 pairing / set-up did not
+// finish in time, 6 gone before it was usable.
 uint8_t ble_take_kbd_event();
-void ble_kbd_forget();                        // forget the registered device (a new pairing window opens)
+void ble_kbd_forget();                        // forget every registered device (a new pairing window opens)
 void ble_kbd_task();                          // call every loop: scanning, time-outs
