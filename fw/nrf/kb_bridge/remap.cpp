@@ -215,7 +215,9 @@ uint8_t os_mods_at[REMAP_POSITIONS];          // one-shot mods given to a key, t
 bool (*ready_hook)() = nullptr;
 struct Player {
   bool active = false;
-  uint16_t off = 0;                           // next byte in macro_buf
+  const uint8_t *src = macro_buf;             // macro_buf, or type_buf (remap_type())
+  uint16_t size = REMAP_MACRO_BUFFER;
+  uint16_t off = 0;                           // next byte in src
   uint32_t wait_until = 0;                    // a delay
   uint8_t queued[4];                          // macros pressed while one plays
   uint8_t nq = 0;
@@ -751,7 +753,7 @@ int macro_start(uint8_t n) {
   return off < REMAP_MACRO_BUFFER ? off : -1;
 }
 
-uint8_t mbyte() { return player.off < REMAP_MACRO_BUFFER ? macro_buf[player.off++] : 0; }
+uint8_t mbyte() { return player.off < player.size ? player.src[player.off++] : 0; }
 
 // One action of the playing macro (a tap is a press and a release, each in its own report).
 // false: the macro is over.
@@ -806,6 +808,8 @@ bool macro_task(uint32_t now) {
       memmove(player.queued, player.queued + 1, --player.nq);
       if (start < 0) continue;
       player.active = true;
+      player.src = macro_buf;
+      player.size = REMAP_MACRO_BUFFER;
       player.off = start;
       player.wait_until = now;
     }
@@ -1229,6 +1233,19 @@ void remap_set_report_hook(void (*hook)()) { report_hook = hook; }
 void remap_set_ready_hook(bool (*ready)()) { ready_hook = ready; }
 void remap_set_unlock_button(bool (*held)()) { unlock_button = held; }
 uint8_t *remap_macro_buffer() { return macro_buf; }
+bool remap_type(const char *text) {
+  static uint8_t type_buf[REMAP_TYPE_MAX];
+  if (player.active || player.nq) return false;
+  size_t n = 0;
+  for (; text[n] && n < sizeof(type_buf) - 1; n++) type_buf[n] = text[n] == 0x01 ? ' ' : (uint8_t)text[n];
+  type_buf[n] = 0;
+  player.src = type_buf;
+  player.size = sizeof(type_buf);
+  player.off = 0;
+  player.wait_until = millis();
+  player.active = n > 0;
+  return true;
+}
 void remap_macros_clear() { memset(macro_buf, 0, sizeof(macro_buf)); }
 
 bool remap_task() {

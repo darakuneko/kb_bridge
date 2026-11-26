@@ -34,6 +34,8 @@ bool ble_take_vial_output(uint8_t buf[32]);   // Vial raw HID output report from
 // ---- BLE keyboards / mice as the input (BLE_KBD_ENABLE, config.h) ---------------------------
 // `slot` is 0 .. BLE_KBD_COUNT - 1: one registered device each.
 bool ble_kbd_connected();                     // at least one is connected and sends reports
+// A connected device: its name ("" when it gave none) and address (least significant byte first).
+bool ble_kbd_info(uint8_t slot, char *name, size_t size, uint8_t addr[6]);
 // A device's HID report map, once after it connected. Parse it before the next call into ble_*():
 // the buffer is shared by the slots.
 bool ble_take_kbd_map(uint8_t &slot, const uint8_t *&map, uint16_t &len);

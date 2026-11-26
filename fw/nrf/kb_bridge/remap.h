@@ -38,6 +38,7 @@ bool remap_take_motion(int16_t &x, int16_t &y, int16_t &v, int16_t &h);
 // (host switch, keep-alive, LED feedback).
 enum : uint8_t {
   KBB_HOST1, KBB_HOST2, KBB_HOST3, KBB_HOST4, KBB_KEEPALIVE, KBB_JIS_TO_US, KBB_US_TO_JIS, KBB_NO_CONV,
+  KBB_DEVICES,
   KBB_CUSTOM_COUNT
 };
 bool remap_take_custom(uint8_t &id);          // a custom key pressed since the last call
@@ -125,6 +126,10 @@ uint8_t *remap_macro_buffer();
 void remap_macros_clear();
 // The macro player waits while this says no (the BLE report queue is filling up).
 void remap_set_ready_hook(bool (*ready)());
+// Type a text (US layout, as a macro's text; up to REMAP_TYPE_MAX - 1 characters). false: a macro
+// or another text is still being typed.
+#define REMAP_TYPE_MAX 128
+bool remap_type(const char *text);
 bool remap_save_due();                        // a change is 1 s old: true once, then save remap_blob()
 void remap_store_load();
 void remap_store_task();

@@ -416,6 +416,7 @@ bool ble_take_vial_output(uint8_t buf[32]) {
 #if BLE_KBD_ENABLE
 #define KBD_FILE_OLD "/kbb_kbd"                 // 0.6.0 prototypes: one device, address type + address
 #define KBD_FILE     "/kbb_kbds"                // newest slot, then per slot: registered, address type, address
+#define KBD_NAME_MAX 24                         // a device's name, cut to this (with the 0)
 #define KBD_MAX_REPORTS 8                       // Report characteristics per device (RAM: each costs ~100 bytes)
 #define KBD_MAP_MAX     600
 
@@ -439,6 +440,7 @@ struct Kbd {
   // up it therefore keeps the latency at 0 and gives the keyboard what it asked for afterwards.
   ble_gap_conn_params_t want;
   volatile bool want_valid, settled;
+  char name[KBD_NAME_MAX];                       // its GAP device name ("" if it gave none), for KBB_DEVICES
 
   Kbd() : svc(UUID16_SVC_HUMAN_INTERFACE_DEVICE), map(UUID16_CHR_REPORT_MAP), conn(BLE_CONN_HANDLE_INVALID) {}
 };
@@ -819,6 +821,15 @@ static void kbd_setup(Kbd &k) {
     kbd_fail(k, 4);
     return;
   }
+  // Its name, for the key that types what is connected (before the writes below: one request at a time).
+  k.name[0] = 0;
+  for (int i = 0; c && i < 3 && !k.name[0] && k.conn == conn; i++) {
+    char buf[KBD_NAME_MAX] = {};
+    uint16_t len = c->getPeerName(buf, sizeof(buf) - 1);
+    if (len) { buf[len < sizeof(buf) ? len : sizeof(buf) - 1] = 0; memcpy(k.name, buf, sizeof(k.name)); }
+    else delay(150);
+  }
+  DBG("name: '%s'", k.name);
   // Report protocol is what a HID device starts every connection in: nothing to switch.
   static const uint8_t notify_on[2] = {1, 0};
   for (int i = 0; i < KBD_MAX_REPORTS; i++) {
@@ -962,6 +973,13 @@ bool ble_kbd_connected() {
     if (k.ready) return true;
   return false;
 }
+bool ble_kbd_info(uint8_t slot, char *name, size_t size, uint8_t addr[6]) {
+  if (slot >= BLE_KBD_COUNT || !kbds[slot].ready || !size) return false;
+  strncpy(name, kbds[slot].name, size - 1);
+  name[size - 1] = 0;
+  memcpy(addr, kbds[slot].addr.addr, 6);
+  return true;
+}
 void ble_kbd_forget() {
   kbd_scan_hold(true);
   kbd_forget();
@@ -1051,6 +1069,7 @@ static void kbd_scan_hold(bool) {}
 static void kbd_begin() {}
 static void kbd_forget() {}
 bool ble_kbd_connected() { return false; }
+bool ble_kbd_info(uint8_t, char *, size_t, uint8_t[6]) { return false; }
 void ble_kbd_forget() {}
 bool ble_take_kbd_map(uint8_t &, const uint8_t *&, uint16_t &) { return false; }
 bool ble_take_kbd_report(uint8_t &, uint8_t &, uint8_t *, uint8_t &) { return false; }

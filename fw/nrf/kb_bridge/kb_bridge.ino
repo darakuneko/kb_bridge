@@ -314,6 +314,41 @@ static void keepalive_next() {                     // green x2 weak, green x3 st
   }
 }
 
+// KBB_DEVICES: what is connected, typed as one line (no Enter: it may land in any application), e.g.
+//   BLE1 Trident40 Wireless, BLE2 iClever KP08 Pro, USB none, Host 1
+// Only characters that a US and a JIS layout type with the same key: a name's other characters
+// are left out, and a device without a usable name shows its address instead.
+static void type_devices() {
+  char text[REMAP_TYPE_MAX];
+  size_t n = 0;
+  auto put = [&](const char *s) { while (*s && n < sizeof(text) - 1) text[n++] = *s++; };
+  char num[16];
+  for (uint8_t slot = 0; slot < BLE_KBD_COUNT; slot++) {
+    char name[24];
+    uint8_t addr[6];
+    snprintf(num, sizeof(num), "BLE%u ", slot + 1);
+    put(num);
+    if (!ble_kbd_info(slot, name, sizeof(name), addr)) {
+      put("none");
+    } else {
+      size_t start = n;
+      for (const char *p = name; *p && n < sizeof(text) - 1; p++)
+        if (isalnum((unsigned char)*p) || *p == '-' || *p == '.' || (*p == ' ' && n > start && text[n - 1] != ' ')) text[n++] = *p;
+      while (n > start && text[n - 1] == ' ') n--;
+      if (n == start) {
+        snprintf(num, sizeof(num), "%02X%02X%02X%02X%02X%02X", addr[5], addr[4], addr[3], addr[2], addr[1], addr[0]);
+        put(num);
+      }
+    }
+    put(", ");
+  }
+  put(bridge_keyboard_present() ? "USB connected" : "USB none");
+  snprintf(num, sizeof(num), ", Host %u", ui_host() + 1);
+  put(num);
+  text[n] = 0;
+  remap_type(text);
+}
+
 // Vial custom keys (own keymap): the same actions as the buttons.
 static void custom_key_task() {
   uint8_t id;
@@ -326,6 +361,7 @@ static void custom_key_task() {
       case KBB_JIS_TO_US: ui_flash(true, 1); break;
       case KBB_US_TO_JIS: ui_flash(true, 2); break;
       case KBB_NO_CONV: ui_flash(false, 1); break;
+      case KBB_DEVICES: type_devices(); break;
       default: break;
     }
   }

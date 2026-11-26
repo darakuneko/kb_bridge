@@ -189,6 +189,7 @@ definition = {
         {"name": "KBB_JIS_TO_US", "title": "JIS keyboard, OS set to US", "shortName": "JIS\n\u2192US"},
         {"name": "KBB_US_TO_JIS", "title": "US keyboard, OS set to JIS", "shortName": "US\n\u2192JIS"},
         {"name": "KBB_NO_CONV", "title": "No JIS / US conversion", "shortName": "No\nconv"},
+        {"name": "KBB_DEVICES", "title": "Type what is connected (BLE keyboards / mice, USB keyboard, host number)", "shortName": "Devi\nces"},
     ],
 }
 

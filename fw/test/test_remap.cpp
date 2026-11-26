@@ -521,6 +521,21 @@ int main() {
   r = vial({0x0E, 0, 0, 4});
   assert(r[4] == 0 && r[5] == 0);
 
+  // a text typed by the firmware (KBB_DEVICES): like a macro's text; refused while one is playing
+  events.clear();
+  assert(remap_type("a1, B"));
+  assert(!remap_type("x"));
+  for (int i = 0; i < 20; i++) bridge_task(true, conn_count);
+  expect({"kb 00 04 00 00 00 00 00", "kb 00 00 00 00 00 00 00", "kb 00 1e 00 00 00 00 00", "kb 00 00 00 00 00 00 00",
+          "kb 00 36 00 00 00 00 00", "kb 00 00 00 00 00 00 00", "kb 00 2c 00 00 00 00 00", "kb 00 00 00 00 00 00 00",
+          "kb 02 05 00 00 00 00 00", "kb 00 00 00 00 00 00 00"});
+  assert(remap_type(""));
+  set_kc(0, 0x3E, 0x7E08);                       // F5 = type what is connected
+  while (remap_take_custom(id)) {}
+  key({0, 0, 0x3E}); key({0});
+  assert(remap_take_custom(id) && id == KBB_DEVICES && !remap_take_custom(id));
+  events.clear();
+
   // mouse keys: a step at once, the next after the delay, then faster every interval
   set_kc(0, 0x13, 0x00CD);                       // P = cursor up
   set_kc(0, 0x15, 0x00D0);                       // R = cursor right

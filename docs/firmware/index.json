@@ -16,8 +16,8 @@
             "build_id": "0xFF329865"
           },
           "notes": {
-            "ja": "BLE のキーボードやマウスを 2 台まで、KB Bridge につなげるように（USB のキーボードの代わりに、または同時に）。KB Bridge のキーマップと接続先の切り替えがそのまま使え、メディアキーとマウスも通ります。登録は、KB Bridge の電源を入れ直して 2 分以内に、キーボードをペアリング待ちにしてすぐ横に置きます（LED が緑 1 回、続けて緑 2 回）。無線を 2 回通るので、パソコンに直接つなぐより反応がわずかに遅れます。Bluetooth Classic と、パスキーの入力を求めるキーボードは使えません（手順と注意はガイドの「BLE キーボード・マウスをつなぐ」）。",
-            "en": "Up to two BLE keyboards or mice can now connect to KB Bridge (instead of a USB keyboard, or together with one). KB Bridge's keymap and the device switching work as usual; media keys and the mouse pass through. To register one, power-cycle KB Bridge and within 2 minutes put the keyboard in pairing mode right next to it (one green blink, then two). The keys travel over two wireless links, so the response is slightly slower than with a direct connection. Bluetooth Classic keyboards and keyboards that ask for a passkey do not work (see \"Connecting a BLE keyboard or mouse\" in the guide)."
+            "ja": "BLE のキーボードやマウスを 2 台まで、KB Bridge につなげるように（USB のキーボードの代わりに、または同時に）。KB Bridge のキーマップと接続先の切り替えがそのまま使え、メディアキーとマウスも通ります。登録は、KB Bridge の電源を入れ直して 2 分以内に、キーボードをペアリング待ちにしてすぐ横に置きます（LED が緑 1 回、続けて緑 2 回）。無線を 2 回通るので、パソコンに直接つなぐより反応がわずかに遅れます。User タブの新しいキー「Devices」で、今つながっている機器を文字で入力できます。Bluetooth Classic と、パスキーの入力を求めるキーボードは使えません（手順と注意はガイドの「BLE キーボード・マウスをつなぐ」）。",
+            "en": "Up to two BLE keyboards or mice can now connect to KB Bridge (instead of a USB keyboard, or together with one). KB Bridge's keymap and the device switching work as usual; media keys and the mouse pass through. To register one, power-cycle KB Bridge and within 2 minutes put the keyboard in pairing mode right next to it (one green blink, then two). The keys travel over two wireless links, so the response is slightly slower than with a direct connection. The new \"Devices\" key (User tab) types what is connected right now. Bluetooth Classic keyboards and keyboards that ask for a passkey do not work (see \"Connecting a BLE keyboard or mouse\" in the guide)."
           }
         },
         {

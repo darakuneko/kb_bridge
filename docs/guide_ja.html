@@ -240,7 +240,7 @@
       <tr><td>Macro</td><td>M0〜M15</td><td>ダイナミックマクロ（DM_REC / DM_PLY）</td></tr>
       <tr><td>Combo / Key Override</td><td>Vial で設定したコンボとキーオーバーライド</td><td>コンボやキーオーバーライドのオン・オフ切り替えキー</td></tr>
       <tr><td>Behavior</td><td>―</td><td>Caps Word、Repeat / Alt Repeat、Grave Escape、Space Cadet、Auto Shift の切り替え、Key Lock、Leader、Magic（NKRO の切り替えや Ctrl と Caps の入れ替えなど）</td></tr>
-      <tr><td>User</td><td>Host 1〜4、Keep alive、JIS →US、US →JIS、No conv（下の表）</td><td>―</td></tr>
+      <tr><td>User</td><td>Host 1〜4、Keep alive、JIS →US、US →JIS、No conv、Devices（下の表）</td><td>―</td></tr>
       <tr><td>その他</td><td>―</td><td>Unicode、MIDI、オーディオ、ハプティクス、ジョイスティック、Programmable Button、Swap Hands</td></tr>
     </table>
     <p>USER タブには KB Bridge 専用のキーがあります。</p>
@@ -251,6 +251,7 @@
       <tr><td>JIS →US</td><td>JIS キーボードを、US 配列に設定したパソコンで使う（記号がキーの刻印どおりに出る）</td></tr>
       <tr><td>US →JIS</td><td>US キーボードを、JIS 配列に設定したパソコンで使う</td></tr>
       <tr><td>No conv</td><td>JIS / US の変換をしない</td></tr>
+      <tr><td>Devices</td><td>今つながっている機器を、文字で入力する（ファームウェア 0.6.0 以降）。<br>例: <code>BLE1 Trident40 Wireless, BLE2 iClever KP08 Pro, USB none, Host 1</code><br>BLE1・BLE2 は BLE でつないだキーボード・マウスの名前、USB は J2 のキーボードの有無、Host は選んでいる接続先の番号です。<br>つながっていないところは none と出ます。<br>メモ帳などの文字を入力できる画面で押してください。</td></tr>
     </table>
     <p>キーボードが何も送らないキー（多くのキーボードの Fn キーなど）は置き換えられません。キーボード側のメディアキーとマウスは、そのまま送ります。マクロの文字は US 配列で打ちます（US →JIS のときは JIS 配列に合わせます）。</p>
   </section>
