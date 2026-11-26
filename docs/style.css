@@ -88,4 +88,6 @@ main.doc { max-width: 960px; }
 
 figure { margin: 8px 0 16px; display: flex; flex-wrap: wrap; gap: 8px; }
 figure img { width: calc(50% - 4px); min-width: 240px; flex: 1 1 240px; height: auto; border-radius: 6px; }
+figure a { display: block; min-width: 240px; flex: 1 1 40%; }
+figure a img { display: block; width: 100%; min-width: 0; }
 figure.diagram img { width: 100%; max-width: 560px; min-width: 0; background: #fff; border: 1px solid #ddd; }
