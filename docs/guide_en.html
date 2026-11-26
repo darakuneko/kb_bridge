@@ -128,6 +128,34 @@
     <h3>Switching between devices</h3>
     <p>KB Bridge can be paired with up to 4 devices and switched between them with the buttons. Pressing PAIR and LOW-I together and releasing them selects the next slot, and the LED blinks green as many times as its number. The selection is saved and kept when the power is turned off.</p>
     <p>Each slot looks like a separate device: they appear as "KB Bridge 1" to "KB Bridge 4". To add a device, switch to a free slot and pair with that name. A device paired with a slot that is not selected never connects.</p>
+    <h3>Connecting a BLE keyboard or mouse (firmware 0.6.0 or later)</h3>
+    <p>Instead of a USB keyboard, one BLE keyboard or mouse can connect to KB Bridge. KB Bridge's keymap (layers, macros, …) and the device switching work as usual. It can be used together with a USB keyboard.</p>
+    <p><strong>Registering</strong></p>
+    <ol class="steps">
+      <li>Power-cycle KB Bridge (unplug its USB cable and plug it in again).</li>
+      <li>Within 2 minutes, put the keyboard in pairing mode and place it right next to KB Bridge.</li>
+      <li>One green blink followed by two green blinks: it is registered and ready.</li>
+    </ol>
+    <p>A registered keyboard connects by itself whenever it is on. Replacing it with another keyboard takes the same steps (switch the connected keyboard off first). To forget it, hold PAIR and LOW-I together for 3 s (the pairings of your devices are erased too).</p>
+    <table>
+      <tr><th>LED</th><th>Meaning</th></tr>
+      <tr><td>Green once</td><td>Connected to the keyboard (setting it up)</td></tr>
+      <tr><td>Green twice</td><td>The keyboard is ready</td></tr>
+      <tr><td>Red once</td><td>The keyboard disconnected</td></tr>
+      <tr><td>Red twice</td><td>This keyboard cannot be used</td></tr>
+      <tr><td>Red 3 times</td><td>Pairing did not finish (it tries again after 30 s)</td></tr>
+    </table>
+    <p><strong>Notes</strong></p>
+    <ul>
+      <li>The keys travel over two wireless links, so the response is slightly slower than with the keyboard connected to the computer directly.</li>
+      <li>One device only: a keyboard and a separate mouse cannot both connect.</li>
+      <li>Bluetooth LE (BLE) keyboards and mice only, not Bluetooth Classic.</li>
+      <li>A keyboard that asks for a passkey when pairing cannot be registered.</li>
+      <li>A keyboard connected over BLE always uses KB Bridge's keymap. Its own Vial cannot be reached through KB Bridge.</li>
+      <li>While KB Bridge looks for the keyboard it draws a little more current.</li>
+      <li>A sleeping keyboard takes a few seconds to connect after a key press.</li>
+      <li>Tested with the iClever IC-KP08 and the Trident40 Wireless. Not every BLE keyboard or mouse is guaranteed to work.</li>
+    </ul>
     <h3>Power</h3>
     <p>Plug a USB power source into J1. KB Bridge also powers the keyboard.</p>
     <ul>
@@ -147,7 +175,7 @@
       <tr><th>Pattern</th><th>Meaning</th></tr>
       <tr><td>Green every second</td><td>Waiting for a connection</td></tr>
       <tr><td>Green for 2 s</td><td>Connected</td></tr>
-      <tr><td>Red every 2 s</td><td>Connected, but no keyboard</td></tr>
+      <tr><td>Red every 2 s</td><td>Connected, but no keyboard (neither USB nor BLE)</td></tr>
       <tr><td>Red and green alternating</td><td>Updating the USB chip firmware</td></tr>
       <tr><td>Fast red blinking</td><td>USB chip fault (write the firmware again)</td></tr>
       <tr><td>One red blink every 5 s</td><td>Supply voltage low (below 4.5 V)</td></tr>
@@ -170,6 +198,7 @@
       <li>It connects to one device at a time. Up to 4 devices can be paired; press PAIR and LOW-I together to switch.</li>
       <li>One keyboard plugs directly into J2. USB hubs are not supported; keyboards with a built-in USB hub are untested and will most likely not work.</li>
       <li>Up to 6 keys at once (an NKRO keyboard is sent as 6KRO over BLE).</li>
+      <li>One BLE keyboard or mouse can connect (see "Connecting a BLE keyboard or mouse" above).</li>
       <li>Tested with iPhone, macOS and Ubuntu. Windows and Android have not been tested.</li>
       <li>Key remapping in KB Bridge works only with keyboards that support neither Vial nor VIA (see the table under "Vial" below).</li>
     </ul>
@@ -179,6 +208,7 @@
       <tr><th>Keyboard</th><th>What KB Bridge does</th><th>Changing the keymap</th></tr>
       <tr><td>Vial</td><td>Sends the keyboard's own keymap</td><td>In the keyboard's Vial, over USB directly or wirelessly through KB Bridge</td></tr>
       <tr><td>VIA</td><td>Sends the keyboard's own keymap (untested)</td><td>In VIA with the keyboard plugged into the computer directly. Not wirelessly through KB Bridge</td></tr>
+      <tr><td>Connected over BLE (firmware 0.6.0 or later)</td><td>Uses KB Bridge's keymap, whether the keyboard supports Vial or not (unchanged, it sends the keyboard's own keymap)</td><td>In Vial or Pipette, wirelessly through KB Bridge</td></tr>
       <tr><td>Neither (an off-the-shelf keyboard, for example)</td><td>Unchanged, it sends the keyboard's own keymap; once changed, it replaces the keys with KB Bridge's keymap</td><td>In Vial or Pipette, wirelessly through KB Bridge (firmware 0.5.5 and later)</td></tr>
     </table>
     <p>A <b>Vial keyboard</b> responds slowly to Vial through KB Bridge: for configuring, it is better to connect it to the computer directly with a USB cable.</p>

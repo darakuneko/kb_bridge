@@ -5,7 +5,8 @@
 #include <Arduino.h>
 
 void ble_begin(uint8_t host);                 // host: 0 .. BLE_HOST_COUNT - 1
-bool ble_connected();
+bool ble_started();                           // false: the SoftDevice did not start (not enough RAM for its configuration)
+bool ble_connected();                         // a host is connected
 bool ble_advertising();
 void ble_start_advertising();
 // Several hosts: each has its own BLE address ("KB Bridge 1" ... "KB Bridge 4") and its own bonds.
@@ -29,3 +30,16 @@ uint32_t ble_connect_count();
 // Filled from BLE callbacks (other task), drained by loop():
 bool ble_take_leds(uint8_t &leds);            // keyboard LED output report from the host
 bool ble_take_vial_output(uint8_t buf[32]);   // Vial raw HID output report from the host
+
+// ---- BLE keyboard / mouse as the input (BLE_KBD_ENABLE, config.h) ---------------------------
+bool ble_kbd_connected();                     // a BLE keyboard / mouse is connected and sends reports
+// Its HID report map, once after it connected (valid until the next one connects).
+bool ble_take_kbd_map(const uint8_t *&map, uint16_t &len);
+// One input report: its report id (0 = none) and data without the id (up to BLE_KBD_REPORT_MAX).
+bool ble_take_kbd_report(uint8_t &id, uint8_t *data, uint8_t &len);
+bool ble_kbd_output(uint8_t id, const uint8_t *data, uint8_t len);   // an output report (keyboard LEDs) to it
+// For the LED: 0 none, 1 ready, 2 gone, 3 link is up (setting up), 4 not usable (no report map or
+// no input report), 5 pairing / set-up did not finish in time, 6 gone before it was usable.
+uint8_t ble_take_kbd_event();
+void ble_kbd_forget();                        // forget the registered device (a new pairing window opens)
+void ble_kbd_task();                          // call every loop: scanning, time-outs

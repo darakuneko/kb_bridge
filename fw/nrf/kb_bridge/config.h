@@ -2,7 +2,7 @@
 // Board v0.7. Arduino pin numbers = P0.xx on the Feather nRF52832 core.
 #pragma once
 
-#define FW_VERSION_STR      "0.5.5"
+#define FW_VERSION_STR      "0.6.0"
 #define DEVICE_NAME         "KB Bridge"
 #define MANUFACTURER_NAME   "KB Bridge"
 #define MODEL_NAME          "KB Bridge v0.7"
@@ -100,3 +100,28 @@
 #ifndef SYSTEM_OFF_IDLE_MS
 #define SYSTEM_OFF_IDLE_MS       600000   // build.sh: EXTRA_FLAGS=-DSYSTEM_OFF_IDLE_MS=30000 to test
 #endif
+
+// ---- BLE keyboard / mouse as the input ---------------------------------------------------------
+// KB Bridge also connects to one BLE keyboard or mouse (central role, HID over GATT, report
+// protocol) and feeds its reports into the same path as a USB keyboard: own keymap, hosts, media
+// keys, mouse. It always uses the bridge's own keymap (a Vial keyboard's own Vial is not passed on).
+// Registering: the first BLE_KBD_PAIR_WINDOW_MS after power-on the bridge connects to a device in
+// pairing mode that is close and remembers its address. With one already registered the new one
+// must be right next to the bridge (BLE_KBD_REPLACE_RSSI) and discoverable, and it then replaces
+// the registered one: a keyboard that takes a new address whenever it enters pairing mode
+// (iClever IC-KP08) is registered again by power-cycling the bridge.
+// Forgetting: PAIR + LOW-I held (forget everything).
+#define BLE_KBD_ENABLE           1
+#define BLE_KBD_PAIR_WINDOW_MS   120000
+#define BLE_KBD_PAIR_RSSI        (-80)
+#define BLE_KBD_REPLACE_RSSI     (-60)
+#define BLE_KBD_SETUP_TIMEOUT_MS 20000   // connected but not usable (pairing, discovery) this long: drop it
+#define BLE_KBD_RETRY_MS         30000   // after a failed set-up: leave it (and the hosts' advertising) alone this long
+#define BLE_KBD_REPORT_MAX       20      // input report bytes (ATT MTU 23)
+// Looking for the keyboard: the receiver is on for `window` out of every `interval` (x 0.625 ms).
+// Fast after power-on and after the keyboard left (it comes back within seconds, or a new one is
+// being registered), then slow: a sleeping keyboard advertises fast when a key wakes it, so 40 ms
+// in every 500 ms still finds it within about a second, at a twelfth of the current.
+#define BLE_KBD_SCAN_FAST_MS     30000
+#define BLE_KBD_SCAN_FAST        160, 80   // 100 ms / 50 ms
+#define BLE_KBD_SCAN_SLOW        800, 64   // 500 ms / 40 ms

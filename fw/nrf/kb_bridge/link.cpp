@@ -1,5 +1,6 @@
 // KB Bridge nRF: framed UART link to the CH559.
 #include "link.h"
+#include "debug.h"
 #include "config.h"
 #include "wake.h"
 
@@ -83,6 +84,9 @@ void link_wake_peer() {
 }
 
 void link_send2(uint8_t type, const uint8_t *head, uint8_t head_len, const uint8_t *data, uint8_t data_len) {
+#if KBB_DEBUG
+  return;                                        // the UART carries the log
+#endif
   uint8_t len = head_len + data_len;
   if (len > LINK_MAX_PAYLOAD) return;
   link_wake_peer();

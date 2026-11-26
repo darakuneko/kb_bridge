@@ -15,11 +15,13 @@ BUILD_ID=$(cat ch559/build/build_id.txt)
 cp ch559/build/kb_bridge_ch559.bin ch559/build/kb_bridge_ch559.hex "$OUT"/
 python3 tools/bin2h.py ch559/build/kb_bridge_ch559.bin "$BUILD_ID" nrf/kb_bridge/ch559_image.h
 
-# 2. nRF52832 (bigger UART RX buffer: loop() may sleep 10 ms while the 250 kbaud link brings ~250 bytes; NFC pins as GPIO for the LED)
+# 2. nRF52832 (own linker script: the SoftDevice gets more RAM for the second BLE link, see nrf/kb_bridge_s132_central.ld;
+#    bigger UART RX buffer: loop() may sleep 10 ms while the 250 kbaud link brings ~250 bytes; NFC pins as GPIO for the LED)
 FLAGS="-DSERIAL_BUFFER_SIZE=1024 -DCONFIG_NFCT_PINS_AS_GPIOS ${EXTRA_FLAGS:-}"
 arduino-cli compile --fqbn "$FQBN" \
   --build-property "compiler.c.extra_flags=$FLAGS" \
   --build-property "compiler.cpp.extra_flags=$FLAGS" \
+  --build-property "build.ldscript=$PWD/nrf/kb_bridge_s132_central.ld" \
   --output-dir "$OUT/nrf" nrf/kb_bridge
 
 # 3. DFU package (application only; SoftDevice S132 6.1.1 is already on the HY0020)

@@ -8,6 +8,19 @@
       },
       "firmware": [
         {
+          "version": "0.6.0",
+          "date": "2026-11-26",
+          "file": "firmware/v0.7/kb_bridge_v0.7_0.6.0_20261126.zip",
+          "ch559": {
+            "file": "firmware/v0.7/kb_bridge_ch559_v0.7_0.6.0_20261126.bin",
+            "build_id": "0xFF329865"
+          },
+          "notes": {
+            "ja": "BLE のキーボードやマウスを 1 台、KB Bridge につなげるように（USB のキーボードの代わりに、または同時に）。KB Bridge のキーマップと接続先の切り替えがそのまま使え、メディアキーとマウスも通ります。登録は、KB Bridge の電源を入れ直して 2 分以内に、キーボードをペアリング待ちにしてすぐ横に置きます（LED が緑 1 回、続けて緑 2 回）。無線を 2 回通るので、パソコンに直接つなぐより反応がわずかに遅れます。Bluetooth Classic と、パスキーの入力を求めるキーボードは使えません（手順と注意はガイドの「BLE キーボード・マウスをつなぐ」）。",
+            "en": "One BLE keyboard or mouse can now connect to KB Bridge (instead of a USB keyboard, or together with one). KB Bridge's keymap and the device switching work as usual; media keys and the mouse pass through. To register it, power-cycle KB Bridge and within 2 minutes put the keyboard in pairing mode right next to it (one green blink, then two). The keys travel over two wireless links, so the response is slightly slower than with a direct connection. Bluetooth Classic keyboards and keyboards that ask for a passkey do not work (see \"Connecting a BLE keyboard or mouse\" in the guide)."
+          }
+        },
+        {
           "version": "0.5.5",
           "date": "2026-11-17",
           "file": "firmware/v0.7/kb_bridge_v0.7_0.5.5_20261117.zip",

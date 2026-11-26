@@ -14,6 +14,7 @@
 #include "remap.h"
 #include "ch559_isp.h"
 #include "ch559_image.h"
+#include "debug.h"
 
 static bool ch559_ok = false;
 static uint32_t last_link_rx_ms;               // any frame from the CH559 (heartbeat)
@@ -112,14 +113,25 @@ static void ch559_start() {
   if (!ch559_ok) link_begin();                     // keep listening; a later HELLO still counts
 }
 
+static uint32_t reset_reason;
+
 void setup() {
+  reset_reason = NRF_POWER->RESETREAS;
+  NRF_POWER->RESETREAS = reset_reason;             // write 1 to clear
   loop_wake_init();
   nfc_pins_as_gpio();
   ui_begin();
   remap_store_load();
   remap_set_unlock_button(ui_lowi_held);
+#if KBB_DEBUG
+  Serial.begin(115200);                            // the CH559 stays in update mode: USB serial to the computer
+  ch559_ok = true;
+  DBG("KB Bridge " FW_VERSION_STR " debug build");
+#else
   ch559_start();
+#endif
   ble_begin(ui_host());
+  DBG("ble_begin: started=%d", ble_started());
   last_link_rx_ms = last_ping_ms = millis();
   wdt_start();
 }
@@ -259,7 +271,9 @@ static void update_led() {
     ui_set_mode(LED_CONNECTED);
   } else if (!conn && ble_advertising()) {
     ui_set_mode(LED_ADVERTISING);
-  } else if (conn && !bridge_keyboard_present()) {
+  } else if (!ble_started()) {
+    ui_set_mode(LED_ERROR);                        // BLE did not start
+  } else if (conn && !bridge_keyboard_present() && !ble_kbd_connected()) {
     ui_set_mode(LED_NO_KEYBOARD);
   } else if (ui_mode() == LED_NO_KEYBOARD || ui_mode() == LED_ERROR) {
     ui_set_mode(LED_OFF);                          // the keyboard arrived / the CH559 came back
@@ -320,22 +334,64 @@ static void custom_key_task() {
 void loop() {
   static uint32_t busy_ms;                         // last time there was something to do
   wdt_feed();
+#if !KBB_DEBUG
   LinkFrame f;
   while (link_poll(f)) {
     last_link_rx_ms = busy_ms = millis();
     bridge_handle(f);
     if (f.type == MSG_HELLO && !ch559_ok && ch559_up_to_date()) ch559_ok = true;
   }
+#endif
   bridge_task(ble_connected(), ble_connect_count());
   remap_store_task();
+#if !KBB_DEBUG
   link_health();
   keyboard_recovery();
   usb_power();
+#endif
 
   uint8_t leds;
   while (ble_take_leds(leds)) bridge_host_leds(leds), busy_ms = millis();
   uint8_t vial[32];
   while (ble_take_vial_output(vial)) bridge_host_vial(vial), busy_ms = millis();
+#if KBB_DEBUG
+  {
+    static uint32_t beat_ms;
+    if (millis() - beat_ms >= 500) {
+      beat_ms = millis();
+      DBG("loop alive, reset reason 0x%08lX", (unsigned long)reset_reason);
+    }
+  }
+  while (Serial.available()) {                     // debug commands from the serial port
+    int ch = Serial.read();
+    if (ch == 'f') {
+      DBG("forget the BLE keyboard");
+      ble_kbd_forget();
+    }
+  }
+#endif
+  const uint8_t *kbd_map;                          // BLE keyboard / mouse
+  uint16_t kbd_map_len;
+  if (ble_take_kbd_map(kbd_map, kbd_map_len)) bridge_ble_attach(kbd_map, kbd_map_len);
+  uint8_t kbd_id, kbd_len, kbd_data[BLE_KBD_REPORT_MAX];
+  while (ble_take_kbd_report(kbd_id, kbd_data, kbd_len)) {
+#if KBB_DEBUG
+    Serial.printf("[%lu] report id %u:", (unsigned long)millis(), kbd_id);
+    for (uint8_t i = 0; i < kbd_len; i++) Serial.printf(" %02X", kbd_data[i]);
+    Serial.print("\r\n");
+#endif
+    bridge_ble_report(kbd_id, kbd_data, kbd_len);
+    busy_ms = millis();
+  }
+  ble_kbd_task();
+  switch (ble_take_kbd_event()) {
+    case 1: ui_flash(true, 2); break;              // ready: green x2
+    case 2: bridge_ble_detach(); ui_flash(false, 1); break;   // gone: red x1
+    case 3: ui_flash(true, 1); break;              // link is up: green x1
+    case 4: ui_flash(false, 2); break;             // not usable (no report map / no input report): red x2
+    case 5: ui_flash(false, 3); break;             // pairing / set-up timed out: red x3
+    default: break;
+  }
   if (bridge_pending_reports()) busy_ms = millis();
 
   UiEvent ev = ui_task();
@@ -367,10 +423,14 @@ void loop() {
     default:
       break;
   }
+#if !KBB_DEBUG
   ch559_sleep();
   link_idle_task();
+#endif
   update_led();
+#if !KBB_DEBUG
   system_off_task(ev != UI_NONE);
+#endif
   // Busy (typing, Vial, reports to resend): 1 ms passes. Quiet for a while: 10 ms, the CPU sleeps
   // in between; the UART buffers what the CH559 sends meanwhile (1 KB, build.sh). CH559 asleep and
   // UART off: 100 ms; BLE writes and the CH559's wake byte cut the wait short (wake.h).

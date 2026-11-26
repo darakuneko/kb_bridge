@@ -32,3 +32,8 @@ const Ch559Status &bridge_status();                   // last MSG_STATUS (heartb
 void bridge_forget_device();                          // release every key, drop the interfaces
 uint32_t bridge_last_activity_ms();                   // last key / mouse / Vial change (millis)
 size_t bridge_pending_reports();                      // BLE reports waiting to go out
+// A BLE keyboard / mouse (BLE_KBD_ENABLE): its report map, then its input reports, which go the
+// same way as a USB device's; detach releases what it held.
+void bridge_ble_attach(const uint8_t *map, uint16_t len);
+void bridge_ble_report(uint8_t id, const uint8_t *data, uint8_t len);
+void bridge_ble_detach();

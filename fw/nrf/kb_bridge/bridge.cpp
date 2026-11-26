@@ -441,29 +441,45 @@ void bridge_handle(const LinkFrame &f) {
   }
 }
 
+// The BLE keyboard / mouse (bridge_ble_*() below): one more interface, never in `ifaces`.
+#define BLE_IFACE 0xFE
+static Iface ble_iface;
+static bool ble_attached;
+static bool ble_kbd_used;                      // a BLE device was attached: the keymap's timers run
+
+// Output reports that carry LED usages, one per report id: built from `leds`, handed to send().
+template <typename Send>
+static void led_reports(Iface &it, uint8_t leds, Send send) {
+  std::vector<uint8_t> done;
+  for (const auto &f : it.hid.fields) {
+    if (f.report_type != HID_OUTPUT || f.usage_page != 0x08) continue;
+    if (std::find(done.begin(), done.end(), f.report_id) != done.end()) continue;
+    done.push_back(f.report_id);
+    uint16_t n = it.hid.report_bytes(HID_OUTPUT, f.report_id);
+    if (!n || n > 32) continue;
+    uint8_t out[32] = {0};
+    for (const auto &g : it.hid.fields) {
+      if (g.report_type != HID_OUTPUT || g.report_id != f.report_id || g.usage_page != 0x08) continue;
+      for (uint8_t i = 0; i < g.count; i++) {
+        uint16_t usage = g.usage_at(i);
+        bool on = usage >= 1 && usage <= 5 && (leds & (1 << (usage - 1)));
+        hid_put_bits(out, n, g.bit_offset + (uint16_t)i * g.bit_size, g.bit_size, on ? 1 : 0);
+      }
+    }
+    send(f.report_id, out, (uint8_t)n);
+  }
+}
+
 void bridge_host_leds(uint8_t leds) {
+  if (ble_attached) led_reports(ble_iface, leds, [](uint8_t id, const uint8_t *d, uint8_t n) { ble_kbd_output(id, d, n); });
   if (!enumerated) return;
   for (auto &it : ifaces) {
-    // every output report id that carries LED usages gets its own report
-    std::vector<uint8_t> done;
-    for (const auto &f : it.hid.fields) {
-      if (f.report_type != HID_OUTPUT || f.usage_page != 0x08) continue;
-      if (std::find(done.begin(), done.end(), f.report_id) != done.end()) continue;
-      done.push_back(f.report_id);
-      uint16_t n = it.hid.report_bytes(HID_OUTPUT, f.report_id);
-      if (!n || n > 32) continue;
-      uint8_t msg[3 + 32] = {it.num, HID_OUTPUT, f.report_id};
-      uint8_t *out = msg + 3;
-      for (const auto &g : it.hid.fields) {
-        if (g.report_type != HID_OUTPUT || g.report_id != f.report_id || g.usage_page != 0x08) continue;
-        for (uint8_t i = 0; i < g.count; i++) {
-          uint16_t usage = g.usage_at(i);
-          bool on = usage >= 1 && usage <= 5 && (leds & (1 << (usage - 1)));
-          hid_put_bits(out, n, g.bit_offset + (uint16_t)i * g.bit_size, g.bit_size, on ? 1 : 0);
-        }
-      }
+    uint8_t num = it.num;
+    led_reports(it, leds, [num](uint8_t id, const uint8_t *d, uint8_t n) {
+      uint8_t msg[3 + 32] = {num, HID_OUTPUT, id};
+      memcpy(msg + 3, d, n);
       link_send(MSG_OUT_REPORT, msg, 3 + n);
-    }
+    });
   }
 }
 
@@ -514,8 +530,48 @@ void bridge_forget_device() { forget_device(); }
 uint32_t bridge_last_activity_ms() { return last_activity_ms; }
 size_t bridge_pending_reports() { return out_count; }
 
+// The BLE keyboard / mouse is one more interface, never in `ifaces` (those are the USB device's).
+
+void bridge_ble_attach(const uint8_t *map, uint16_t len) {
+  bridge_ble_detach();
+  ble_iface.num = BLE_IFACE;
+  ble_iface.hid.clear();
+  ble_iface.hid.parse(map, len);
+  ble_attached = true;
+  ble_kbd_used = true;
+  last_activity_ms = millis();
+}
+
+void bridge_ble_report(uint8_t id, const uint8_t *data, uint8_t len) {
+  if (!ble_attached) return;
+  uint8_t buf[1 + 64];
+  if (len > 64) len = 64;
+  uint8_t n = 0;
+  if (ble_iface.hid.uses_ids) buf[n++] = id;   // process_report() expects the id in front, like USB
+  memcpy(buf + n, data, len);
+  process_report(ble_iface, buf, n + len);
+}
+
+void bridge_ble_detach() {
+  if (!ble_attached) return;
+  ble_attached = false;
+  // release what it held: its keys, and the consumer / system / mouse buttons it may have sent
+  std::vector<uint8_t> before = held_usages();
+  key_sources.erase(std::remove_if(key_sources.begin(), key_sources.end(),
+                                   [](const KeySource &k) { return (k.key >> 8) == BLE_IFACE; }),
+                    key_sources.end());
+  std::vector<uint8_t> after = held_usages();
+  for (auto u : before)
+    if (std::find(after.begin(), after.end(), u) == after.end()) remap_key(u, false);
+  send_keyboard_if_changed();
+  kb_consumer = 0;
+  kb_system = 0;
+  kb_buttons = 0;
+  push_outputs(false, 0, 0, 0, 0);
+}
+
 void bridge_task(bool connected, uint32_t connect_count) {
-  if (enumerated && own_keymap() && remap_task() && push_outputs(false, 0, 0, 0, 0))
+  if ((enumerated || ble_kbd_used) && own_keymap() && remap_task() && push_outputs(false, 0, 0, 0, 0))
     last_activity_ms = millis();                // a tap-hold key decided by time, a one-shot timed out
   if (connect_count != seen_connect_count) {   // new connection: send the current state once
     seen_connect_count = connect_count;
