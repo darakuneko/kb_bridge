@@ -17,6 +17,7 @@ struct Iface {
 };
 
 // keys held by one (interface, report id) source
+#define BLE_IFACE 0xFD                         // slot n is interface BLE_IFACE + n
 struct KeySource {
   uint16_t key;                         // (iface << 8) | report id
   uint8_t mods;
@@ -135,17 +136,21 @@ KeySource &source(uint16_t key) {
   return key_sources.back();
 }
 
-// The bridge's own keymap (remap.cpp) is used unless the keyboard has Vial / VIA itself.
+// The bridge's own keymap (remap.cpp) is used unless the keyboard has Vial / VIA itself: a USB
+// keyboard with Vial keeps its own keymap, its keys pass through as they are and Vial talks to it.
+// BLE keyboards always go through the bridge's keymap, also next to such a USB keyboard.
 bool own_keymap() {
   for (auto &i : ifaces)
     if (i.vial) return false;
   return true;
 }
+bool raw_source(const KeySource &s) { return (s.key >> 8) < BLE_IFACE && !own_keymap(); }
 
-// Every key held by any source, modifiers as usages 0xE0..0xE7.
+// Every key held by the sources that go through the keymap, modifiers as usages 0xE0..0xE7.
 std::vector<uint8_t> held_usages() {
   std::vector<uint8_t> u;
   for (auto &s : key_sources) {
+    if (raw_source(s)) continue;
     for (int i = 0; i < 8; i++)
       if ((s.mods & (1 << i)) && std::find(u.begin(), u.end(), 0xE0 + i) == u.end()) u.push_back(0xE0 + i);
     for (auto k : s.keys)
@@ -155,17 +160,13 @@ std::vector<uint8_t> held_usages() {
 }
 
 void send_keyboard_if_changed() {
-  uint8_t mods = 0;
-  std::vector<uint8_t> held;
-  if (own_keymap()) {
-    mods = remap_mods();
-    held = remap_keys();
-  } else {
-    for (auto &s : key_sources) {
-      mods |= s.mods;
-      for (auto k : s.keys)
-        if (std::find(held.begin(), held.end(), k) == held.end()) held.push_back(k);
-    }
+  uint8_t mods = remap_mods();                 // what the keymap sends, and the keys that pass through
+  std::vector<uint8_t> held = remap_keys();
+  for (auto &s : key_sources) {
+    if (!raw_source(s)) continue;
+    mods |= s.mods;
+    for (auto k : s.keys)
+      if (std::find(held.begin(), held.end(), k) == held.end()) held.push_back(k);
   }
   // keep the press order: drop released keys, append new ones
   key_order.erase(std::remove_if(key_order.begin(), key_order.end(),
@@ -210,8 +211,8 @@ int8_t clamp8(int32_t v) { return v > 127 ? 127 : v < -127 ? -127 : (int8_t)v; }
 // reports that changed. true: something was queued.
 bool push_outputs(bool mouse, int32_t x, int32_t y, int32_t wheel, int32_t pan) {
   bool active = false;
-  bool own = own_keymap();
-  if (own) send_keyboard_if_changed();
+  const bool own = true;                       // the keymap sends nothing while no key goes through it
+  send_keyboard_if_changed();
   uint16_t want_consumer = own && remap_consumer() ? remap_consumer() : kb_consumer;
   uint8_t want_system = own && remap_system() ? remap_system() : kb_system;
   uint8_t buttons = kb_buttons | (own ? remap_buttons() : 0);
@@ -345,7 +346,7 @@ void process_report(Iface &it, const uint8_t *data, uint8_t len) {
     std::vector<uint8_t> before = held_usages();
     s.mods = mods;
     s.keys = keys;
-    if (own_keymap()) {                        // key events into the keymap: releases first
+    {                                          // key events into the keymap: releases first
       std::vector<uint8_t> after = held_usages();
       for (auto u : before)
         if (std::find(after.begin(), after.end(), u) == after.end()) remap_key(u, false);
@@ -443,7 +444,6 @@ void bridge_handle(const LinkFrame &f) {
 
 // The BLE keyboards / mice (bridge_ble_*() below): more interfaces, never in `ifaces`.
 #define BLE_SLOTS 2
-#define BLE_IFACE 0xFD                         // slot n is interface BLE_IFACE + n
 static Iface ble_iface[BLE_SLOTS];
 static bool ble_attached[BLE_SLOTS];
 static bool ble_kbd_used;                      // a BLE device was attached: the keymap's timers run
@@ -574,7 +574,7 @@ void bridge_ble_detach(uint8_t slot) {
 }
 
 void bridge_task(bool connected, uint32_t connect_count) {
-  if ((enumerated || ble_kbd_used) && own_keymap() && remap_task() && push_outputs(false, 0, 0, 0, 0))
+  if ((enumerated || ble_kbd_used) && remap_task() && push_outputs(false, 0, 0, 0, 0))
     last_activity_ms = millis();                // a tap-hold key decided by time, a one-shot timed out
   if (connect_count != seen_connect_count) {   // new connection: send the current state once
     seen_connect_count = connect_count;

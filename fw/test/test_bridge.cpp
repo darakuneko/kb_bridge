@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "bridge.h"
+#include "remap.h"
 #include "hid_parser.h"
 #include "link_proto.h"
 
@@ -338,6 +339,36 @@ int main() {
   bridge_ble_detach(1);
   bridge_task(true, 1);
   expect({"kb 00 00 00 00 00 00 00"});
+
+  // A USB keyboard with Vial next to a BLE keyboard: the USB keys pass through as they are, the BLE
+  // keys still go through the bridge's own keymap (here A -> B on layer 0).
+  frame(MSG_DEV_ATTACH, {0x6E, 0x44, 0x01, 0x00, 0x01, 0x00, 1, 2});
+  frame(MSG_IFACE, {0, 1, 1, 1, 8, 1, 0, 0, sizeof kb_desc, 0});
+  send_desc(0, kb_desc, sizeof kb_desc);
+  frame(MSG_IFACE, {1, 0, 0, 2, 32, 1, 2, 32, sizeof raw_desc, 0});
+  send_desc(1, raw_desc, sizeof raw_desc);
+  frame(MSG_ENUM_DONE, {});
+  assert(bridge_has_vial());
+  bridge_ble_attach(0, ble_map, sizeof ble_map);
+  bridge_task(true, 1);
+  events.clear();
+  uint16_t saved_kc = remap_blob().keymap[0][remap_pos(0x04)];
+  remap_blob().keymap[0][remap_pos(0x04)] = 0x05;
+  bridge_ble_report(0, 1, ble_a, 8);                           // BLE: shift + A -> shift + B
+  bridge_task(true, 1);
+  expect({"kb 02 05 00 00 00 00 00"});
+  frame(MSG_REPORT, {0, 0x01, 0, 0x04, 0, 0, 0, 0, 0});        // USB: ctrl + A stays ctrl + A
+  bridge_task(true, 1);
+  expect({"kb 03 05 04 00 00 00 00"});
+  const uint8_t ble_up[8] = {0};
+  bridge_ble_report(0, 1, ble_up, 8);
+  bridge_task(true, 1);
+  expect({"kb 01 04 00 00 00 00 00"});
+  frame(MSG_REPORT, {0, 0, 0, 0, 0, 0, 0, 0, 0});
+  bridge_task(true, 1);
+  expect({"kb 00 00 00 00 00 00 00"});
+  remap_blob().keymap[0][remap_pos(0x04)] = saved_kc;
+  bridge_ble_detach(0);
 
   printf("all bridge tests passed\n");
   return 0;
